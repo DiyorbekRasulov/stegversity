@@ -1,16 +1,24 @@
-# build output
+# build output, every mode builds into its own folder under here
 build/
-steg
+/steg
 
-# object files and coverage data
+# object files, dependency files and coverage data
 *.o
+*.d
 *.gcda
 *.gcno
 *.gcov
+coverage/
 
-# editor backups
+# webassembly output
+*.wasm
+web/build/
+
+# editor backups and tooling
 *~
 *.swp
+.DS_Store
+compile_commands.json
 
 # generated during testing
 *.out

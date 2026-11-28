@@ -1,91 +1,128 @@
-OS := $(shell uname -s)
+# every build uses the same warnings, the only thing that changes
+# between release, debug, sanitize and coverage is MODE_FLAGS
+#
+#   make              release build, binary ends up in build/release/steg
+#   make debug        no optimisation and full debug info, in build/debug
+#   make sanitize     asan and ubsan build, then runs the tests with it
+#   make coverage     coverage build, runs the tests, prints line coverage
+#   make test         builds and runs the criterion tests
+#   make memcheck     runs the tests under valgrind
+#   make clean        removes build/
+#
+# test can be pointed at another mode, for example make test BUILD_MODE=debug
 
-ifeq ($(OS), Darwin)
-	INCLUDE_PATH := /opt/homebrew/Cellar/criterion/2.4.1_1/include
-	LIB_PATH := /opt/homebrew/Cellar/criterion/2.4.1_1/lib
+CC = cc
+
+WARNINGS = -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror
+
+# getopt_long is a gnu extension so plain c11 does not declare it
+# -MMD -MP write a .d file next to each object so that editing a
+# header rebuilds every .c file that includes it
+CPPFLAGS = -D_GNU_SOURCE -MMD -MP
+
+BUILD_MODE ?= release
+
+ifeq ($(BUILD_MODE),release)
+MODE_FLAGS = -O2
+else ifeq ($(BUILD_MODE),debug)
+MODE_FLAGS = -O0 -g
+else ifeq ($(BUILD_MODE),sanitize)
+# no recover means the first ubsan report fails the run instead of
+# printing a line that scrolls past
+MODE_FLAGS = -O1 -g -fno-omit-frame-pointer \
+             -fsanitize=address,undefined -fno-sanitize-recover=all
+else ifeq ($(BUILD_MODE),coverage)
+MODE_FLAGS = -O0 -g --coverage
+else
+$(error unknown BUILD_MODE '$(BUILD_MODE)', use release, debug, sanitize or coverage)
 endif
 
-ifeq ($(OS), Linux)
-	INCLUDE_PATH := /util/criterion/include
-	LIB_PATH := /util/criterion/lib/x86_64-linux-gnu
-endif
+CFLAGS = $(WARNINGS) $(MODE_FLAGS)
+LDFLAGS = $(MODE_FLAGS)
 
-CC = gcc
+# each mode gets its own folder so a sanitizer object never ends up
+# linked into a release binary
+OUT = build/$(BUILD_MODE)
 
-CFLAGS = -Wall -Wextra -Werror -pedantic \
-		  -std=c11 -ggdb \
-		  -fprofile-arcs -ftest-coverage
+SRCS = $(wildcard src/*.c)
+OBJS = $(SRCS:src/%.c=$(OUT)/%.o)
 
-SRC_DIR = src
-TEST_DIR = tests
-BUILD_DIR = build
+# the tests link everything except main because criterion brings its own
+LIB_OBJS = $(filter-out $(OUT)/main.o,$(OBJS))
 
-SRC_FILES = $(SRC_DIR)/main.c \
-			$(SRC_DIR)/steg.c \
-			$(SRC_DIR)/encode.c \
-			$(SRC_DIR)/decode.c \
-			$(SRC_DIR)/image.c \
-			$(SRC_DIR)/fileio.c \
-			$(SRC_DIR)/utils.c
+TEST_SRCS = $(wildcard tests/*.c)
+TEST_OBJS = $(TEST_SRCS:tests/%.c=$(OUT)/tests/%.o)
 
-OBJ_FILES = $(SRC_FILES:.c=.o)
+BIN = $(OUT)/steg
+TEST_BIN = $(OUT)/test_steg
 
-TARGET = steg
+# only used by the test targets, so a plain make still works on a
+# machine without criterion installed
+CRITERION_CFLAGS = $(shell pkg-config --cflags criterion 2>/dev/null)
+CRITERION_LIBS = $(shell pkg-config --libs criterion 2>/dev/null)
 
-TEST_TARGET = tests
+.PHONY: all debug sanitize coverage test memcheck clean check-criterion
 
-all: $(TARGET)
+all: $(BIN)
 
-$(TARGET): $(OBJ_FILES)
-	$(CC) $(CFLAGS) -o $(TARGET) $(OBJ_FILES)
+debug:
+	$(MAKE) BUILD_MODE=debug all
 
-%.o: %.c
-	$(CC) $(CFLAGS) -c $< -o $@
+sanitize:
+	$(MAKE) BUILD_MODE=sanitize all test
 
-tests: $(OBJ_FILES) $(TEST_DIR)/tests.o
-	$(CC) $(CFLAGS) \
-	-L $(LIB_PATH) \
-	-lcriterion \
-	-o $(TEST_TARGET) \
-	$(OBJ_FILES) \
-	$(TEST_DIR)/tests.o
+# main.c is left out because the test binary never links it
+coverage:
+	$(MAKE) BUILD_MODE=coverage test
+	@echo
+	@gcov -n -o build/coverage $(filter-out src/main.c,$(SRCS)) | awk -f tests/coverage.awk
 
-$(TEST_DIR)/tests.o: $(TEST_DIR)/tests.c
-	$(CC) $(CFLAGS) \
-	-I $(INCLUDE_PATH) \
-	-c $(TEST_DIR)/tests.c \
-	-o $(TEST_DIR)/tests.o
+test: $(TEST_BIN)
+	./$(TEST_BIN)
 
-run_tests: tests
-	./tests
+# criterion runs each test in a child process, valgrind has to
+# follow the children or it only ever sees the runner
+#
+# criterion also throws away the exit code valgrind gives a child,
+# so instead every process writes its own log and any log without
+# a clean error summary fails the target
+memcheck:
+	@command -v valgrind >/dev/null || { \
+	    echo "error: valgrind is not installed, on ubuntu run: sudo apt install valgrind" >&2; \
+	    exit 1; }
+	$(MAKE) BUILD_MODE=debug build/debug/test_steg
+	rm -f build/debug/valgrind.*
+	valgrind --leak-check=full --errors-for-leak-kinds=definite \
+	    --trace-children=yes --log-file=build/debug/valgrind.%p \
+	    ./build/debug/test_steg
+	@if grep -L "ERROR SUMMARY: 0 errors" build/debug/valgrind.* | grep -q . ; then \
+	    echo "valgrind found problems, see these logs:" >&2; \
+	    grep -L "ERROR SUMMARY: 0 errors" build/debug/valgrind.* >&2; \
+	    exit 1; fi
+	@echo "valgrind: no errors and no definite leaks in any test process"
 
-coverage: clean run_tests
-	@mkdir -p results
-	gcov $(SRC_DIR)/*.c > results/coverage.txt
-	@cat results/coverage.txt
+check-criterion:
+	@pkg-config --exists criterion || { \
+	    echo "error: pkg-config cannot find criterion" >&2; \
+	    echo "  ubuntu or debian: sudo apt install libcriterion-dev pkg-config" >&2; \
+	    echo "  macos: brew install criterion pkg-config" >&2; \
+	    exit 1; }
 
-memcheck: $(TARGET)
-	valgrind \
-	--tool=memcheck \
-	--leak-check=full \
-	--show-leak-kinds=all \
-	--track-origins=yes \
-	./$(TARGET)
+$(BIN): $(OBJS)
+	$(CC) $(LDFLAGS) -o $@ $^
 
-callgrind: $(TARGET)
-	valgrind \
-	--tool=callgrind \
-	--callgrind-out-file=results/callgrind.out \
-	./$(TARGET)
+$(TEST_BIN): $(LIB_OBJS) $(TEST_OBJS) | check-criterion
+	$(CC) $(LDFLAGS) -o $@ $(LIB_OBJS) $(TEST_OBJS) $(CRITERION_LIBS)
 
-debug: $(TARGET)
-	gdb ./$(TARGET)
+$(OUT)/%.o: src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(OUT)/tests/%.o: tests/%.c | check-criterion
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc $(CRITERION_CFLAGS) -c $< -o $@
 
 clean:
-	rm -f $(SRC_DIR)/*.o
-	rm -f $(TEST_DIR)/*.o
-	rm -f *.gcda *.gcno *.gcov
-	rm -f $(TARGET) $(TEST_TARGET)
-	rm -rf results
+	rm -rf build
 
-.PHONY: all clean tests run_tests coverage memcheck callgrind debug
+-include $(OBJS:.o=.d) $(TEST_OBJS:.o=.d)

@@ -23,7 +23,7 @@
  * Most actual logic should happen elsewhere.
  */
 
-int main(int argc, char *argv[])
+int main(void)
 {
     printf("Steganography project starting...\n");
 

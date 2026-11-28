@@ -25,6 +25,11 @@ int steg_encode(const char *input_image,
                 const char *secret_file,
                 const char *output_image)
 {
+    /* stub until the steg layer is written, this keeps -Werror happy */
+    (void)input_image;
+    (void)secret_file;
+    (void)output_image;
+
     /*
      * TODO:
      * 1. Load image into memory
@@ -40,6 +45,9 @@ int steg_encode(const char *input_image,
 int steg_decode(const char *encoded_image,
                 const char *output_file)
 {
+    (void)encoded_image;
+    (void)output_file;
+
     /*
      * TODO:
      * 1. Load encoded image
