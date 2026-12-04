@@ -41,8 +41,10 @@ uint8_t *bmp_make(uint32_t width,
         return NULL;
     }
 
-    /* tests only need small images, and at 4096 by 4096 the whole file
-     * is about 50 mb so the casts to uint32_t below cannot cut it off */
+    /*
+     * tests only need small images, and at 4096 by 4096 the whole file
+     * is about 50 mb so the casts to uint32_t below cannot cut it off
+     */
     if (width > 4096u || height > 4096u || pixel_offset > 65535u || trailer_size > 65535u)
     {
         return NULL;

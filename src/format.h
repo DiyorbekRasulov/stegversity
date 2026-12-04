@@ -54,6 +54,9 @@
 #define FORMAT_FLAG_ENCRYPTED 0x01
 #define FORMAT_FLAG_COMPRESSED 0x02
 
+// bits 2 to 7 are not used by version 1 and have to be zero
+#define FORMAT_FLAG_RESERVED 0xFC
+
 typedef enum
 {
     PAYLOAD_RAW = 0,
@@ -61,6 +64,9 @@ typedef enum
     PAYLOAD_FILE = 2
 
 } PayloadType;
+
+// the highest payload type version 1 knows about
+#define FORMAT_MAX_TYPE PAYLOAD_FILE
 
 typedef struct
 {
@@ -92,8 +98,12 @@ StegStatus format_serialize(const FormatHeader *header,
 /*
  * reads the fixed header out of a buffer and checks it makes sense
  *
- * limit is how many payload bytes could possibly fit in the carrier
- * so a corrupted length field cannot talk us into a huge allocation
+ * limit is how many bytes the carrier can hold in total, header and
+ * filename included, so a corrupted length field cannot talk us into
+ * a huge allocation or a read past the end of the image
+ *
+ * the encrypted flag is allowed through, whether this build can
+ * actually decrypt is for the caller to decide
  */
 StegStatus format_parse_header(const uint8_t *buffer,
                                size_t buffer_size,

@@ -20,10 +20,15 @@
 // biggest payload we will read off disk, sixty four megabytes
 #define FILEIO_MAX_SIZE (64u * 1024u * 1024u)
 
-// reads a whole file into a buffer the caller has to free
+// reads a whole regular file into a buffer the caller has to free
 StegStatus read_file(const char *filename, uint8_t **out_data, size_t *out_size);
 
-// writes a buffer out as a file
+/*
+ * writes a buffer out as a file
+ *
+ * it goes to filename.tmp first and is renamed into place at the end
+ * so a failed write never leaves a half written file behind
+ */
 StegStatus write_file(const char *filename, const uint8_t *data, size_t size);
 
 #endif

@@ -1,7 +1,9 @@
-#include <stdio.h>
+#include <assert.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "fileio.h"
 #include "image.h"
 #include "utils.h"
 
@@ -13,16 +15,33 @@
  * every number we read out of the header came from a file we
  * did not write, so all of it gets checked before it is used
  * to size an allocation or index into a buffer
+ *
+ * the parser works on a buffer rather than a file so the tests and
+ * the fuzzer can hand it bytes directly, load_bmp and save_bmp are
+ * the only parts that know about paths
  */
 
 // the smallest header a bmp can have, 14 file header plus 40 info header
 #define BMP_MIN_HEADER 54
 
+// the file header in front of the info header is always this long
+#define BMP_FILE_HEADER 14
+
+// the oldest info header we accept, anything smaller is the os/2 one
+// which stores width and height as 16 bit numbers
+#define BMP_MIN_DIB 40
+
 // offsets of the fields we care about inside the header
 #define BMP_OFFSET_PIXELS 10
+#define BMP_OFFSET_DIB_SIZE 14
 #define BMP_OFFSET_WIDTH 18
 #define BMP_OFFSET_HEIGHT 22
+#define BMP_OFFSET_PLANES 26
 #define BMP_OFFSET_BPP 28
+#define BMP_OFFSET_COMPRESSION 30
+
+// compression value for plain uncompressed pixels
+#define BMP_BI_RGB 0
 
 // refuse anything with a side longer than this, it is almost certainly junk
 #define BMP_MAX_DIMENSION 65535u
@@ -36,87 +55,48 @@ static size_t row_stride_for(uint32_t width, uint32_t channels)
     return (raw + 3u) & ~(size_t)3u;
 }
 
-/* asks the operating system how big the file is */
-static StegStatus file_size_of(FILE *file, size_t *out_size)
+/* copies size bytes into a fresh allocation, null if malloc fails */
+static uint8_t *copy_bytes(const uint8_t *source, size_t size)
 {
-    if (fseek(file, 0, SEEK_END) != 0)
+    uint8_t *copy = malloc(size);
+
+    if (copy != NULL)
     {
-        return STEG_ERR_IO;
+        memcpy(copy, source, size);
     }
 
-    long end = ftell(file);
-
-    if (end < 0)
-    {
-        return STEG_ERR_IO;
-    }
-
-    if (fseek(file, 0, SEEK_SET) != 0)
-    {
-        return STEG_ERR_IO;
-    }
-
-    *out_size = (size_t)end;
-
-    return STEG_OK;
+    return copy;
 }
 
-StegStatus load_bmp(const char *filename, Image **out_image)
+StegStatus bmp_parse(const uint8_t *buffer, size_t size, Image **out_image)
 {
-    if (filename == NULL || out_image == NULL)
+    if (buffer == NULL || out_image == NULL)
     {
         return STEG_ERR_USAGE;
     }
 
     *out_image = NULL;
 
-    // open the image in binary mode
-    FILE *file = fopen(filename, "rb");
-
-    if (file == NULL)
+    if (size < BMP_MIN_HEADER)
     {
-        return STEG_ERR_IO;
-    }
-
-    /* we need the real file size to sanity check the header against */
-    size_t file_size = 0;
-
-    StegStatus status = file_size_of(file, &file_size);
-
-    if (status != STEG_OK)
-    {
-        fclose(file);
-        return status;
-    }
-
-    if (file_size < BMP_MIN_HEADER)
-    {
-        fclose(file);
         return STEG_ERR_FORMAT;
-    }
-
-    /* read the fixed part of the header first */
-    uint8_t probe[BMP_MIN_HEADER];
-
-    if (fread(probe, 1, BMP_MIN_HEADER, file) != BMP_MIN_HEADER)
-    {
-        fclose(file);
-        return STEG_ERR_IO;
     }
 
     /* verify this is actually a bmp file */
-    if (probe[0] != 'B' || probe[1] != 'M')
+    if (buffer[0] != 'B' || buffer[1] != 'M')
     {
-        fclose(file);
         return STEG_ERR_FORMAT;
     }
 
-    /* right now we only support 24 bit bmp files */
-    uint16_t bits_per_pixel = read_le16(&probe[BMP_OFFSET_BPP]);
+    /*
+     * the info header says how big it is, and the fields below are only
+     * at these offsets in the 40 byte one and the bigger ones that grew
+     * out of it, the 12 byte os/2 header puts everything somewhere else
+     */
+    uint32_t dib_size = read_le32(&buffer[BMP_OFFSET_DIB_SIZE]);
 
-    if (bits_per_pixel != 24)
+    if (dib_size < BMP_MIN_DIB)
     {
-        fclose(file);
         return STEG_ERR_FORMAT;
     }
 
@@ -125,22 +105,52 @@ StegStatus load_bmp(const char *filename, Image **out_image)
      * extended info headers and colour profiles push it further out
      * so we keep whatever is in front of the pixels instead of
      * assuming a fixed size and losing the rest on save
+     *
+     * the header has to end before the pixels begin, written as a
+     * subtraction so a huge dib size cannot wrap the sum round, and
+     * since dib size is at least 40 this also means the offset is at
+     * least 54
      */
-    uint32_t pixel_offset = read_le32(&probe[BMP_OFFSET_PIXELS]);
+    uint32_t pixel_offset = read_le32(&buffer[BMP_OFFSET_PIXELS]);
 
-    if (pixel_offset < BMP_MIN_HEADER || (size_t)pixel_offset > file_size)
+    if (pixel_offset < BMP_FILE_HEADER || dib_size > pixel_offset - BMP_FILE_HEADER)
     {
-        fclose(file);
+        return STEG_ERR_FORMAT;
+    }
+
+    if ((size_t)pixel_offset > size)
+    {
+        return STEG_ERR_FORMAT;
+    }
+
+    // the spec says planes is always one, anything else is a broken file
+    if (read_le16(&buffer[BMP_OFFSET_PLANES]) != 1)
+    {
+        return STEG_ERR_FORMAT;
+    }
+
+    /* right now we only support 24 bit bmp files */
+    if (read_le16(&buffer[BMP_OFFSET_BPP]) != 24)
+    {
+        return STEG_ERR_FORMAT;
+    }
+
+    /*
+     * a compressed bmp stores run lengths instead of pixels, writing into
+     * those bytes as if they were colours would wreck the image and the
+     * payload would not survive anyway
+     */
+    if (read_le32(&buffer[BMP_OFFSET_COMPRESSION]) != BMP_BI_RGB)
+    {
         return STEG_ERR_FORMAT;
     }
 
     /* width and height are signed, a negative height means top down */
-    int32_t signed_width = (int32_t)read_le32(&probe[BMP_OFFSET_WIDTH]);
-    int32_t signed_height = (int32_t)read_le32(&probe[BMP_OFFSET_HEIGHT]);
+    int32_t signed_width = (int32_t)read_le32(&buffer[BMP_OFFSET_WIDTH]);
+    int32_t signed_height = (int32_t)read_le32(&buffer[BMP_OFFSET_HEIGHT]);
 
     if (signed_width <= 0 || signed_height == 0)
     {
-        fclose(file);
         return STEG_ERR_FORMAT;
     }
 
@@ -159,7 +169,6 @@ StegStatus load_bmp(const char *filename, Image **out_image)
      */
     if (signed_height == INT32_MIN)
     {
-        fclose(file);
         return STEG_ERR_FORMAT;
     }
 
@@ -167,7 +176,6 @@ StegStatus load_bmp(const char *filename, Image **out_image)
 
     if (width > BMP_MAX_DIMENSION || height > BMP_MAX_DIMENSION)
     {
-        fclose(file);
         return STEG_ERR_FORMAT;
     }
 
@@ -175,21 +183,36 @@ StegStatus load_bmp(const char *filename, Image **out_image)
     uint32_t channels = 3;
 
     size_t row_stride = row_stride_for(width, channels);
+
+    /*
+     * with the 65535 cap this cannot overflow on a 64 bit machine, but
+     * a 32 bit size_t tops out at 4 gb and 65535 rows of 196608 bytes
+     * is well past that
+     */
+    if (row_stride > SIZE_MAX / (size_t)height)
+    {
+        return STEG_ERR_FORMAT;
+    }
+
     size_t data_size = row_stride * (size_t)height;
 
     /* the file has to actually be long enough to hold what it claims */
-    if (data_size > file_size - (size_t)pixel_offset)
+    if (data_size > size - (size_t)pixel_offset)
     {
-        fclose(file);
         return STEG_ERR_FORMAT;
     }
+
+    // a v5 header can put a colour profile here, dropping it would
+    // also leave the file size at offset 2 wrong
+    size_t trailer_size = size - (size_t)pixel_offset - data_size;
+
+    StegStatus status = STEG_OK;
 
     // allocate memory for the image struct
     Image *image = calloc(1, sizeof(Image));
 
     if (image == NULL)
     {
-        fclose(file);
         return STEG_ERR_MEMORY;
     }
 
@@ -200,49 +223,110 @@ StegStatus load_bmp(const char *filename, Image **out_image)
     image->data_size = data_size;
     image->header_size = (size_t)pixel_offset;
     image->top_down = top_down;
+    image->trailer_size = trailer_size;
 
-    image->header = malloc(image->header_size);
+    image->header = copy_bytes(buffer, image->header_size);
+    image->data = copy_bytes(&buffer[pixel_offset], data_size);
 
-    if (image->header == NULL)
+    if (image->header == NULL || image->data == NULL)
     {
-        free(image);
-        fclose(file);
-        return STEG_ERR_MEMORY;
+        status = STEG_ERR_MEMORY;
+        goto cleanup;
     }
 
-    /* go back and read the header again, this time all of it */
-    if (fseek(file, 0, SEEK_SET) != 0 ||
-        fread(image->header, 1, image->header_size, file) != image->header_size)
+    if (trailer_size > 0)
     {
-        free_image(image);
-        fclose(file);
-        return STEG_ERR_IO;
+        image->trailer = copy_bytes(&buffer[(size_t)pixel_offset + data_size], trailer_size);
+
+        if (image->trailer == NULL)
+        {
+            status = STEG_ERR_MEMORY;
+            goto cleanup;
+        }
     }
-
-    // allocate memory for the pixel data
-    image->data = malloc(image->data_size);
-
-    if (image->data == NULL)
-    {
-        free_image(image);
-        fclose(file);
-        return STEG_ERR_MEMORY;
-    }
-
-    /* read all pixel bytes into memory */
-    if (fread(image->data, 1, image->data_size, file) != image->data_size)
-    {
-        free_image(image);
-        fclose(file);
-        return STEG_ERR_IO;
-    }
-
-    /* close the file because everything is now in memory */
-    fclose(file);
 
     *out_image = image;
 
     return STEG_OK;
+
+cleanup:
+    free_image(image);
+
+    return status;
+}
+
+StegStatus bmp_serialize(const Image *image, uint8_t **out_buffer, size_t *out_size)
+{
+    if (image == NULL || out_buffer == NULL || out_size == NULL)
+    {
+        return STEG_ERR_USAGE;
+    }
+
+    *out_buffer = NULL;
+    *out_size = 0;
+
+    /*
+     * a parsed image cannot get this big since all three parts came out
+     * of one buffer, but an image built by hand could
+     */
+    if (image->data_size > SIZE_MAX - image->header_size ||
+        image->trailer_size > SIZE_MAX - image->header_size - image->data_size)
+    {
+        return STEG_ERR_FORMAT;
+    }
+
+    size_t total = image->header_size + image->data_size + image->trailer_size;
+
+    uint8_t *buffer = malloc(total);
+
+    if (buffer == NULL)
+    {
+        return STEG_ERR_MEMORY;
+    }
+
+    /*
+     * the header goes back exactly as it came in, so the file size at
+     * offset 2 still matches because the trailer goes back too
+     */
+    memcpy(buffer, image->header, image->header_size);
+    memcpy(&buffer[image->header_size], image->data, image->data_size);
+
+    if (image->trailer_size > 0)
+    {
+        memcpy(&buffer[image->header_size + image->data_size], image->trailer, image->trailer_size);
+    }
+
+    *out_buffer = buffer;
+    *out_size = total;
+
+    return STEG_OK;
+}
+
+StegStatus load_bmp(const char *filename, Image **out_image)
+{
+    if (filename == NULL || out_image == NULL)
+    {
+        return STEG_ERR_USAGE;
+    }
+
+    *out_image = NULL;
+
+    uint8_t *buffer = NULL;
+    size_t size = 0;
+
+    /* read_file already refuses anything over FILEIO_MAX_SIZE */
+    StegStatus status = read_file(filename, &buffer, &size);
+
+    if (status != STEG_OK)
+    {
+        return status;
+    }
+
+    status = bmp_parse(buffer, size, out_image);
+
+    free(buffer);
+
+    return status;
 }
 
 StegStatus save_bmp(const char *filename, const Image *image)
@@ -252,37 +336,21 @@ StegStatus save_bmp(const char *filename, const Image *image)
         return STEG_ERR_USAGE;
     }
 
-    /* open output file in binary write mode */
-    FILE *file = fopen(filename, "wb");
+    uint8_t *buffer = NULL;
+    size_t size = 0;
 
-    if (file == NULL)
+    StegStatus status = bmp_serialize(image, &buffer, &size);
+
+    if (status != STEG_OK)
     {
-        return STEG_ERR_IO;
+        return status;
     }
 
-    /*
-     * write the header straight through then the pixels straight
-     * after it, no seeking, so there is never a gap of whatever
-     * happened to be sitting in the output buffer
-     */
-    if (fwrite(image->header, 1, image->header_size, file) != image->header_size)
-    {
-        fclose(file);
-        return STEG_ERR_IO;
-    }
+    status = write_file(filename, buffer, size);
 
-    if (fwrite(image->data, 1, image->data_size, file) != image->data_size)
-    {
-        fclose(file);
-        return STEG_ERR_IO;
-    }
+    free(buffer);
 
-    if (fclose(file) != 0)
-    {
-        return STEG_ERR_IO;
-    }
-
-    return STEG_OK;
+    return status;
 }
 
 void free_image(Image *image)
@@ -295,6 +363,7 @@ void free_image(Image *image)
 
     free(image->header);
     free(image->data);
+    free(image->trailer);
 
     /* then free the image struct itself */
     free(image);
@@ -313,6 +382,12 @@ size_t image_usable_bytes(const Image *image)
 
 uint8_t *image_byte_at(const Image *image, size_t index)
 {
+    /*
+     * the encoder and decoder both check the range before calling this,
+     * the assert is here to catch a future caller that forgets
+     */
+    assert(index < image_usable_bytes(image));
+
     size_t bytes_per_row = (size_t)image->width * (size_t)image->channels;
 
     /* work out which row this index lands in and how far along it is */

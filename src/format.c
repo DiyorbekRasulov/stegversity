@@ -1,3 +1,4 @@
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -42,6 +43,13 @@ StegStatus format_serialize(const FormatHeader *header,
     }
 
     size_t head = format_total_header_size(header);
+
+    /* head is at most 277 so this only trips on a silly payload size */
+    if (payload_size > SIZE_MAX - head)
+    {
+        return STEG_ERR_CAPACITY;
+    }
+
     size_t total = head + payload_size;
 
     uint8_t *blob = malloc(total);
@@ -115,7 +123,10 @@ StegStatus format_parse_header(const uint8_t *buffer,
 
     out_header->version = buffer[4];
 
-    /* a newer version may lay the rest of the bytes out differently */
+    /*
+     * a newer version may lay the rest of the bytes out differently,
+     * when version 2 exists this is where the decoder picks a layout
+     */
     if (out_header->version != FORMAT_VERSION)
     {
         return STEG_ERR_FORMAT;
@@ -123,6 +134,26 @@ StegStatus format_parse_header(const uint8_t *buffer,
 
     out_header->flags = buffer[5];
     out_header->payload_type = buffer[6];
+
+    /*
+     * an unknown bit means the file was written by something that knows
+     * a feature we do not, guessing at it would hand back garbage
+     */
+    if ((out_header->flags & FORMAT_FLAG_RESERVED) != 0)
+    {
+        return STEG_ERR_FORMAT;
+    }
+
+    // nothing writes compressed payloads yet so nothing can read them
+    if ((out_header->flags & FORMAT_FLAG_COMPRESSED) != 0)
+    {
+        return STEG_ERR_FORMAT;
+    }
+
+    if (out_header->payload_type > FORMAT_MAX_TYPE)
+    {
+        return STEG_ERR_FORMAT;
+    }
 
     /* the reserved byte has to be zero or something has gone wrong */
     if (buffer[7] != 0)
@@ -146,7 +177,13 @@ StegStatus format_parse_header(const uint8_t *buffer,
      * edited by anyone, so it gets compared against what the carrier
      * could physically hold before anybody calls malloc with it
      */
-    if (out_header->payload_length > limit)
+    uint64_t head = (uint64_t)FORMAT_HEADER_SIZE + (uint64_t)out_header->name_length;
+
+    /*
+     * the header and name take room too, so they come off the limit
+     * first, checked before subtracting so it cannot wrap below zero
+     */
+    if (limit < head || out_header->payload_length > limit - head)
     {
         return STEG_ERR_FORMAT;
     }

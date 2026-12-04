@@ -72,7 +72,9 @@ sanitize:
 	$(MAKE) BUILD_MODE=sanitize all test
 
 # main.c is left out because the test binary never links it
+# old counts are cleared first so a second run does not add onto the first
 coverage:
+	rm -f build/coverage/*.gcda build/coverage/tests/*.gcda
 	$(MAKE) BUILD_MODE=coverage test
 	@echo
 	@gcov -n -o build/coverage $(filter-out src/main.c,$(SRCS)) | awk -f tests/coverage.awk

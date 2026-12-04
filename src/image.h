@@ -48,12 +48,35 @@ typedef struct
     // bmp stores rows bottom to top unless the height was negative
     int top_down;
 
+    // anything stored after the pixel array, a v5 header can put
+    // a colour profile here, null when there is nothing
+    uint8_t *trailer;
+
+    size_t trailer_size;
+
 } Image;
 
-// loads a bmp image into memory
+/*
+ * builds an image out of a whole bmp file that is already in memory
+ *
+ * the image gets its own copies of everything so the caller can
+ * free buffer straight after
+ */
+StegStatus bmp_parse(const uint8_t *buffer, size_t size, Image **out_image);
+
+/*
+ * turns an image back into the bytes of a bmp file
+ *
+ * header, pixels and trailer go out in the same order they came in
+ * so the only bytes that differ from the original are the ones the
+ * encoder changed, the caller frees the buffer that comes back
+ */
+StegStatus bmp_serialize(const Image *image, uint8_t **out_buffer, size_t *out_size);
+
+// reads a bmp off disk, a thin wrapper round read_file and bmp_parse
 StegStatus load_bmp(const char *filename, Image **out_image);
 
-// saves a modified bmp back to disk
+// writes a bmp to disk, a thin wrapper round bmp_serialize and write_file
 StegStatus save_bmp(const char *filename, const Image *image);
 
 // frees all allocated image memory
@@ -69,6 +92,7 @@ void free_image(Image *image);
 size_t image_usable_bytes(const Image *image);
 
 // hands back a pointer to usable byte number index
+// index has to be below image_usable_bytes
 uint8_t *image_byte_at(const Image *image, size_t index);
 
 #endif
