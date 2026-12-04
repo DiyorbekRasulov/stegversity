@@ -1,8 +1,6 @@
 # stegversity
 
-A steganography engine in C that hides a file or a message in the low bits of a 24 bit BMP image.
-
-The core is written and tested: the BMP parser, the payload header, and the encoder and decoder that move payload bits in and out of the pixel bytes. The command line tool that ties them together is the part I am writing now, so `steg` does not do anything useful yet.
+A steganography tool in C that hides a file or a message in the low bits of a 24 bit BMP image.
 
 ## Build and test
 
@@ -14,9 +12,40 @@ make
 make test
 ```
 
-`make sanitize` runs the tests with AddressSanitizer and UndefinedBehaviorSanitizer, `make memcheck` runs them under Valgrind, and `make coverage` prints line coverage.
+`make test` runs the unit tests and then `tests/cli_test.sh`, which drives the real binary. `make sanitize` runs everything with AddressSanitizer and UndefinedBehaviorSanitizer, `make memcheck` runs it under Valgrind, and `make coverage` prints line coverage.
 
-One test checks that reading past the end of an image aborts, so a line saying `Assertion ... failed` in the test output is expected.
+One unit test checks that reading past the end of an image aborts, so a line saying `Assertion ... failed` in the test output is expected.
+
+## Using it
+
+The binary ends up in `build/release/steg`. It only takes 24 bit uncompressed BMP files. ImageMagick (`sudo apt install imagemagick`) turns any picture into one:
+
+```
+convert photo.jpg -alpha off -type TrueColor BMP3:carrier.bmp
+```
+
+To hide a file and get it back:
+
+```
+build/release/steg capacity --carrier carrier.bmp --file notes.pdf
+build/release/steg encode --carrier carrier.bmp --file notes.pdf --output secret.bmp
+build/release/steg decode --carrier secret.bmp
+```
+
+`capacity` prints how many bytes fit once the header and that file's name are in. Only the name's length matters, so the file does not have to exist yet, and leaving out `--file` gives the room for a text message. `decode` writes the hidden file under its stored name in the current folder. When it uses the stored name it will not overwrite a file that already exists, and it refuses a name like `../evil` that could point outside the folder, exiting with 1. Passing `--output path` writes to that path instead, replacing whatever is there, since you picked it.
+
+To hide a short message instead:
+
+```
+build/release/steg encode --carrier carrier.bmp --text "meet at noon" --output note.bmp
+build/release/steg decode --carrier note.bmp
+```
+
+The message goes to stdout exactly as it was hidden, so it can be piped or redirected.
+
+There is no encryption yet. `capacity --encrypt` only shows how much room an encrypted payload would have, and `encode --encrypt` is refused rather than quietly storing plaintext.
+
+The exit code says what went wrong: 1 bad arguments, 2 file error, 3 not a format this tool understands, 4 carrier too small, 5 encrypted, 6 out of memory, 7 the hidden data is damaged.
 
 ## How it works
 

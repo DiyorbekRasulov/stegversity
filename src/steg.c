@@ -1,59 +1,295 @@
-#include <stdio.h>
-#include "steg.h"
-#include "image.h"
-#include "encode.h"
+#include <stdlib.h>
+#include <string.h>
+
 #include "decode.h"
-#include "fileio.h"
+#include "encode.h"
+#include "steg.h"
+#include "utils.h"
 
 /*
  * steg.c
  *
- * This file acts like the "manager" of the project.
- *
- * The low-level bit manipulation should NOT happen here.
- *
- * Instead:
- * - load image
- * - load secret data
- * - call encoder
- * - save image
- *
- * Think of this as orchestration glue.
+ * no bit work happens here, it only decides what goes where and
+ * makes sure every check has passed before a single pixel changes
  */
 
-int steg_encode(const char *input_image,
-                const char *secret_file,
-                const char *output_image)
+size_t steg_capacity(const Image *image, size_t name_length, int encrypted)
 {
-    /* stub until the steg layer is written, this keeps -Werror happy */
-    (void)input_image;
-    (void)secret_file;
-    (void)output_image;
+    if (image == NULL)
+    {
+        return 0;
+    }
 
-    /*
-     * TODO:
-     * 1. Load image into memory
-     * 2. Load secret file bytes
-     * 3. Verify image capacity
-     * 4. Call encode_data()
-     * 5. Save modified image
-     */
+    /* every carrier byte holds one bit, so eight of them per payload byte */
+    size_t total = image_usable_bytes(image) / 8;
+    size_t overhead = (size_t)FORMAT_HEADER_SIZE + name_length;
 
-    return 0;
+    if (encrypted)
+    {
+        overhead += STEG_CRYPTO_OVERHEAD;
+    }
+
+    // compared first so the subtraction below can never wrap
+    if (total < overhead)
+    {
+        return 0;
+    }
+
+    return total - overhead;
 }
 
-int steg_decode(const char *encoded_image,
-                const char *output_file)
+StegStatus steg_encode(const uint8_t *carrier,
+                       size_t carrier_size,
+                       const uint8_t *payload,
+                       size_t payload_size,
+                       uint8_t payload_type,
+                       const char *name,
+                       uint8_t **out_image,
+                       size_t *out_image_size)
 {
-    (void)encoded_image;
-    (void)output_file;
+    if (carrier == NULL || out_image == NULL || out_image_size == NULL)
+    {
+        return STEG_ERR_USAGE;
+    }
+
+    if (payload == NULL && payload_size > 0)
+    {
+        return STEG_ERR_USAGE;
+    }
+
+    *out_image = NULL;
+    *out_image_size = 0;
+
+    size_t name_length = 0;
+
+    if (name != NULL)
+    {
+        name_length = strlen(name);
+    }
+
+    if (name_length > FORMAT_MAX_NAME || payload_type > FORMAT_MAX_TYPE)
+    {
+        return STEG_ERR_USAGE;
+    }
+
+    StegStatus status = STEG_OK;
+    Image *image = NULL;
+    uint8_t *blob = NULL;
+    size_t blob_size = 0;
+
+    status = bmp_parse(carrier, carrier_size, &image);
+
+    if (status != STEG_OK)
+    {
+        goto cleanup;
+    }
 
     /*
-     * TODO:
-     * 1. Load encoded image
-     * 2. Extract hidden data
-     * 3. Write extracted data to file
+     * capacity is checked here, before anything is built or embedded, so
+     * an encode either finishes or leaves nothing behind
+     *
+     * the header has to fit on its own too, otherwise a capacity of 0
+     * would let an empty payload through into an image too small for it
      */
+    size_t needed = (size_t)FORMAT_HEADER_SIZE + name_length;
 
-    return 0;
+    if (image_usable_bytes(image) / 8 < needed ||
+        payload_size > steg_capacity(image, name_length, 0))
+    {
+        status = STEG_ERR_CAPACITY;
+        goto cleanup;
+    }
+
+    FormatHeader header;
+    memset(&header, 0, sizeof(header));
+
+    header.version = FORMAT_VERSION;
+    header.flags = 0;
+    header.payload_type = payload_type;
+    header.name_length = (uint16_t)name_length;
+
+    if (name_length > 0)
+    {
+        memcpy(header.name, name, name_length);
+    }
+
+    status = format_serialize(&header, payload, payload_size, &blob, &blob_size);
+
+    if (status != STEG_OK)
+    {
+        goto cleanup;
+    }
+
+    status = encode_data(image, blob, blob_size);
+
+    if (status != STEG_OK)
+    {
+        goto cleanup;
+    }
+
+    status = bmp_serialize(image, out_image, out_image_size);
+
+cleanup:
+    free(blob);
+    free_image(image);
+
+    return status;
+}
+
+StegStatus steg_decode(const uint8_t *carrier, size_t carrier_size, StegPayload *out)
+{
+    if (carrier == NULL || out == NULL)
+    {
+        return STEG_ERR_USAGE;
+    }
+
+    memset(out, 0, sizeof(*out));
+
+    StegStatus status = STEG_OK;
+    Image *image = NULL;
+    uint8_t *data = NULL;
+
+    status = bmp_parse(carrier, carrier_size, &image);
+
+    if (status != STEG_OK)
+    {
+        goto cleanup;
+    }
+
+    size_t total = image_usable_bytes(image) / 8;
+
+    // too small to even hold a header, so nothing can be hidden in it
+    if (total < FORMAT_HEADER_SIZE)
+    {
+        status = STEG_ERR_FORMAT;
+        goto cleanup;
+    }
+
+    uint8_t fixed[FORMAT_HEADER_SIZE];
+    FormatHeader header;
+
+    status = decode_bytes(image, 0, FORMAT_HEADER_SIZE, fixed);
+
+    if (status != STEG_OK)
+    {
+        goto cleanup;
+    }
+
+    /* the length gets checked against total in here, before any malloc */
+    status = format_parse_header(fixed, sizeof(fixed), total, &header);
+
+    if (status != STEG_OK)
+    {
+        goto cleanup;
+    }
+
+    // no decryption in this build yet
+    if ((header.flags & FORMAT_FLAG_ENCRYPTED) != 0)
+    {
+        status = STEG_ERR_CRYPTO;
+        goto cleanup;
+    }
+
+    if (header.name_length > 0)
+    {
+        status = decode_bytes(image, FORMAT_HEADER_SIZE, header.name_length, (uint8_t *)out->name);
+
+        if (status != STEG_OK)
+        {
+            goto cleanup;
+        }
+    }
+
+    out->name[header.name_length] = '\0';
+
+    /* the parser already held the length under total, so this fits a size_t */
+    size_t size = (size_t)header.payload_length;
+
+    /* one extra byte so an empty payload still gets a real pointer */
+    data = malloc(size + 1);
+
+    if (data == NULL)
+    {
+        status = STEG_ERR_MEMORY;
+        goto cleanup;
+    }
+
+    status = decode_bytes(image, (size_t)FORMAT_HEADER_SIZE + header.name_length, size, data);
+
+    if (status != STEG_OK)
+    {
+        goto cleanup;
+    }
+
+    /* nothing is handed back until the crc says it is what went in */
+    if (crc32_compute(data, size) != header.crc)
+    {
+        status = STEG_ERR_CORRUPT;
+        goto cleanup;
+    }
+
+    out->payload_type = header.payload_type;
+    out->name_length = header.name_length;
+    out->data = data;
+    out->size = size;
+
+    /* the caller owns it now so cleanup must not free it */
+    data = NULL;
+
+cleanup:
+    free(data);
+    free_image(image);
+
+    if (status != STEG_OK)
+    {
+        memset(out, 0, sizeof(*out));
+    }
+
+    return status;
+}
+
+void steg_free_payload(StegPayload *payload)
+{
+    if (payload == NULL)
+    {
+        return;
+    }
+
+    free(payload->data);
+
+    payload->data = NULL;
+    payload->size = 0;
+}
+
+int steg_name_is_safe(const char *name, size_t length)
+{
+    if (name == NULL || length == 0)
+    {
+        return 0;
+    }
+
+    // these two mean this folder and the one above it, not a file
+    if ((length == 1 && name[0] == '.') ||
+        (length == 2 && name[0] == '.' && name[1] == '.'))
+    {
+        return 0;
+    }
+
+    for (size_t i = 0; i < length; i++)
+    {
+        unsigned char c = (unsigned char)name[i];
+
+        /*
+         * a slash of either kind would let the name climb out of the
+         * current folder, and a nul would cut the name short when it
+         * gets passed to fopen, control characters and delete are
+         * refused because they mess up the terminal when the name is printed
+         */
+        if (c == '/' || c == '\\' || c < 0x20 || c == 0x7F)
+        {
+            return 0;
+        }
+    }
+
+    return 1;
 }

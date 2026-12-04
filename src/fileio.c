@@ -174,3 +174,43 @@ cleanup:
 
     return status;
 }
+
+StegStatus write_new_file(const char *filename, const uint8_t *data, size_t size)
+{
+    if (filename == NULL || (data == NULL && size > 0))
+    {
+        return STEG_ERR_USAGE;
+    }
+
+    /*
+     * the x on the end is c11 exclusive mode, fopen fails if the file
+     * already exists instead of truncating it, and the check and the
+     * create happen as one step so nothing can sneak in between
+     */
+    FILE *file = fopen(filename, "wbx");
+
+    if (file == NULL)
+    {
+        return STEG_ERR_IO;
+    }
+
+    StegStatus status = STEG_OK;
+
+    if (size > 0 && fwrite(data, 1, size, file) != size)
+    {
+        status = STEG_ERR_IO;
+    }
+
+    if (fclose(file) != 0)
+    {
+        status = STEG_ERR_IO;
+    }
+
+    // we created it, so a half written one is ours to clean up
+    if (status != STEG_OK)
+    {
+        remove(filename);
+    }
+
+    return status;
+}

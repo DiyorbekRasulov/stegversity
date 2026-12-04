@@ -25,11 +25,15 @@ typedef enum
     // the carrier is too small to hold this payload
     STEG_ERR_CAPACITY = 4,
 
-    // wrong password or the payload failed its integrity check
+    // the payload is encrypted and could not be decrypted
     STEG_ERR_CRYPTO = 5,
 
     // malloc failed
-    STEG_ERR_MEMORY = 6
+    STEG_ERR_MEMORY = 6,
+
+    // the hidden data came out but its crc does not match, so it was
+    // damaged somewhere between encoding and decoding
+    STEG_ERR_CORRUPT = 7
 
 } StegStatus;
 

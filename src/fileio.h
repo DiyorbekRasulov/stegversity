@@ -31,4 +31,12 @@ StegStatus read_file(const char *filename, uint8_t **out_data, size_t *out_size)
  */
 StegStatus write_file(const char *filename, const uint8_t *data, size_t size);
 
+/*
+ * writes a buffer to a file that must not exist yet
+ *
+ * used for names that came out of a hidden payload, where quietly
+ * replacing a file the user already has would be a nasty surprise
+ */
+StegStatus write_new_file(const char *filename, const uint8_t *data, size_t size);
+
 #endif

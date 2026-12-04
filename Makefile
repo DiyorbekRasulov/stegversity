@@ -5,7 +5,7 @@
 #   make debug        no optimisation and full debug info, in build/debug
 #   make sanitize     asan and ubsan build, then runs the tests with it
 #   make coverage     coverage build, runs the tests, prints line coverage
-#   make test         builds and runs the criterion tests
+#   make test         runs the criterion tests, then the cli checks in tests/cli_test.sh
 #   make memcheck     runs the tests under valgrind
 #   make clean        removes build/
 #
@@ -56,6 +56,10 @@ TEST_OBJS = $(TEST_SRCS:tests/%.c=$(OUT)/tests/%.o)
 BIN = $(OUT)/steg
 TEST_BIN = $(OUT)/test_steg
 
+# small helper the cli test script uses to make carrier images
+TOOL = $(OUT)/make_bmp
+TOOL_OBJS = $(OUT)/tests/tools/make_bmp.o $(OUT)/tests/bmp_helper.o
+
 # only used by the test targets, so a plain make still works on a
 # machine without criterion installed
 CRITERION_CFLAGS = $(shell pkg-config --cflags criterion 2>/dev/null)
@@ -79,8 +83,10 @@ coverage:
 	@echo
 	@gcov -n -o build/coverage $(filter-out src/main.c,$(SRCS)) | awk -f tests/coverage.awk
 
-test: $(TEST_BIN)
+# the unit tests first, then the real binary run the way a user would
+test: $(TEST_BIN) $(BIN) $(TOOL)
 	./$(TEST_BIN)
+	sh tests/cli_test.sh $(BIN) $(TOOL)
 
 # criterion runs each test in a child process, valgrind has to
 # follow the children or it only ever sees the runner
@@ -92,7 +98,7 @@ memcheck:
 	@command -v valgrind >/dev/null || { \
 	    echo "error: valgrind is not installed, on ubuntu run: sudo apt install valgrind" >&2; \
 	    exit 1; }
-	$(MAKE) BUILD_MODE=debug build/debug/test_steg
+	$(MAKE) BUILD_MODE=debug build/debug/test_steg build/debug/steg build/debug/make_bmp
 	rm -f build/debug/valgrind.*
 	valgrind --leak-check=full --errors-for-leak-kinds=definite \
 	    --trace-children=yes --log-file=build/debug/valgrind.%p \
@@ -102,6 +108,8 @@ memcheck:
 	    grep -L "ERROR SUMMARY: 0 errors" build/debug/valgrind.* >&2; \
 	    exit 1; fi
 	@echo "valgrind: no errors and no definite leaks in any test process"
+	RUN="valgrind -q --leak-check=full --errors-for-leak-kinds=definite --error-exitcode=99" \
+	    sh tests/cli_test.sh build/debug/steg build/debug/make_bmp
 
 check-criterion:
 	@pkg-config --exists criterion || { \
@@ -116,9 +124,16 @@ $(BIN): $(OBJS)
 $(TEST_BIN): $(LIB_OBJS) $(TEST_OBJS) | check-criterion
 	$(CC) $(LDFLAGS) -o $@ $(LIB_OBJS) $(TEST_OBJS) $(CRITERION_LIBS)
 
+$(TOOL): $(TOOL_OBJS) $(LIB_OBJS)
+	$(CC) $(LDFLAGS) -o $@ $^
+
 $(OUT)/%.o: src/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(OUT)/tests/tools/%.o: tests/tools/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -Itests -c $< -o $@
 
 $(OUT)/tests/%.o: tests/%.c | check-criterion
 	@mkdir -p $(dir $@)
@@ -127,4 +142,4 @@ $(OUT)/tests/%.o: tests/%.c | check-criterion
 clean:
 	rm -rf build
 
--include $(OBJS:.o=.d) $(TEST_OBJS:.o=.d)
+-include $(OBJS:.o=.d) $(TEST_OBJS:.o=.d) $(TOOL_OBJS:.o=.d)

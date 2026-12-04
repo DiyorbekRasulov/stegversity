@@ -65,7 +65,7 @@ Test(status, every_code_has_its_own_message)
 {
     const char *unknown = steg_status_string((StegStatus)99);
 
-    for (int i = STEG_OK; i <= STEG_ERR_MEMORY; i++)
+    for (int i = STEG_OK; i <= STEG_ERR_CORRUPT; i++)
     {
         const char *message = steg_status_string((StegStatus)i);
 

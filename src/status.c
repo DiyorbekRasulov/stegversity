@@ -27,10 +27,13 @@ const char *steg_status_string(StegStatus status)
             return "the carrier is not big enough for this payload";
 
         case STEG_ERR_CRYPTO:
-            return "wrong password or the hidden data is damaged";
+            return "the hidden data is encrypted and could not be decrypted";
 
         case STEG_ERR_MEMORY:
             return "ran out of memory";
+
+        case STEG_ERR_CORRUPT:
+            return "the hidden data is damaged, its checksum does not match";
 
         default:
             return "unknown error";
