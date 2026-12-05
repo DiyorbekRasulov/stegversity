@@ -12,7 +12,7 @@ make
 make test
 ```
 
-`make test` runs the unit tests and then `tests/cli_test.sh`, which drives the real binary. `make sanitize` runs everything with AddressSanitizer and UndefinedBehaviorSanitizer, `make memcheck` runs it under Valgrind, and `make coverage` prints line coverage.
+`make test` runs the unit tests and then `tests/cli_test.sh`, which drives the real binary. `make sanitize` runs everything with AddressSanitizer and UndefinedBehaviorSanitizer, `make memcheck` runs it under Valgrind, and `make coverage` prints line coverage. `make fuzz` runs a libFuzzer harness against the parser and decoder for 60 seconds, or as long as `FUZZ_SECONDS` says. It needs clang (`sudo apt install clang libclang-rt-18-dev`).
 
 One unit test checks that reading past the end of an image aborts, so a line saying `Assertion ... failed` in the test output is expected.
 

@@ -7,6 +7,7 @@
 #   make coverage     coverage build, runs the tests, prints line coverage
 #   make test         runs the criterion tests, then the cli checks in tests/cli_test.sh
 #   make memcheck     runs the tests under valgrind
+#   make fuzz         runs the libfuzzer harness for FUZZ_SECONDS, needs clang
 #   make clean        removes build/
 #
 # test can be pointed at another mode, for example make test BUILD_MODE=debug
@@ -50,7 +51,8 @@ OBJS = $(SRCS:src/%.c=$(OUT)/%.o)
 # the tests link everything except main because criterion brings its own
 LIB_OBJS = $(filter-out $(OUT)/main.o,$(OBJS))
 
-TEST_SRCS = $(wildcard tests/*.c)
+# the fuzz harness has no main of its own and only builds with clang
+TEST_SRCS = $(filter-out tests/fuzz_decode.c,$(wildcard tests/*.c))
 TEST_OBJS = $(TEST_SRCS:tests/%.c=$(OUT)/tests/%.o)
 
 BIN = $(OUT)/steg
@@ -65,7 +67,7 @@ TOOL_OBJS = $(OUT)/tests/tools/make_bmp.o $(OUT)/tests/bmp_helper.o
 CRITERION_CFLAGS = $(shell pkg-config --cflags criterion 2>/dev/null)
 CRITERION_LIBS = $(shell pkg-config --libs criterion 2>/dev/null)
 
-.PHONY: all debug sanitize coverage test memcheck clean check-criterion
+.PHONY: all debug sanitize coverage test memcheck fuzz clean check-criterion
 
 all: $(BIN)
 
@@ -75,13 +77,13 @@ debug:
 sanitize:
 	$(MAKE) BUILD_MODE=sanitize all test
 
-# main.c is left out because the test binary never links it
+# the cli script runs the coverage build of steg too, so main.c counts
 # old counts are cleared first so a second run does not add onto the first
 coverage:
 	rm -f build/coverage/*.gcda build/coverage/tests/*.gcda
 	$(MAKE) BUILD_MODE=coverage test
 	@echo
-	@gcov -n -o build/coverage $(filter-out src/main.c,$(SRCS)) | awk -f tests/coverage.awk
+	@gcov -n -o build/coverage $(SRCS) | awk -f tests/coverage.awk
 
 # the unit tests first, then the real binary run the way a user would
 test: $(TEST_BIN) $(BIN) $(TOOL)
@@ -110,6 +112,27 @@ memcheck:
 	@echo "valgrind: no errors and no definite leaks in any test process"
 	RUN="valgrind -q --leak-check=full --errors-for-leak-kinds=definite --error-exitcode=99" \
 	    sh tests/cli_test.sh build/debug/steg build/debug/make_bmp
+
+# the fuzzer is built in one step straight from the sources, with its
+# own flags, so it never mixes with the gcc objects of the other modes
+FUZZ_SECONDS ?= 60
+FUZZ_FLAGS = -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all
+FUZZ_BIN = build/fuzz/fuzz_decode
+
+fuzz: $(FUZZ_BIN) build/release/steg
+	mkdir -p build/fuzz/corpus
+	cp tests/fixtures/*.bmp build/fuzz/corpus/
+	./build/release/steg encode --carrier tests/fixtures/normal.bmp \
+	    --text "a seed with something hidden in it" --output build/fuzz/corpus/encoded.bmp
+	./$(FUZZ_BIN) -max_total_time=$(FUZZ_SECONDS) -print_final_stats=1 \
+	    -artifact_prefix=build/fuzz/ build/fuzz/corpus
+
+$(FUZZ_BIN): $(filter-out src/main.c,$(SRCS)) tests/fuzz_decode.c
+	@command -v clang >/dev/null || { \
+	    echo "error: make fuzz needs clang, on ubuntu run: sudo apt install clang libclang-rt-18-dev" >&2; \
+	    exit 1; }
+	@mkdir -p $(dir $@)
+	clang -D_GNU_SOURCE $(WARNINGS) $(FUZZ_FLAGS) -Isrc -o $@ $^
 
 check-criterion:
 	@pkg-config --exists criterion || { \
