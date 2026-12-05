@@ -49,6 +49,18 @@ There is no encryption yet. `capacity --encrypt` only shows how much room an enc
 
 The exit code says what went wrong: 1 bad arguments, 2 file error, 3 not a format this tool understands, 4 carrier too small, 5 encrypted, 6 out of memory, 7 the hidden data is damaged.
 
+## Seeing what changed
+
+```
+build/release/steg diff --original carrier.bmp --encoded secret.bmp --map change.bmp
+```
+
+This compares the two images byte by byte and prints how many bits were written, how many pixel bytes actually changed, the biggest change to any byte, and whether any row padding or bytes after the pixels were touched. `change.bmp` is black wherever nothing changed, and a changed byte is 255 in its own channel. A pixel where only the blue byte changed shows pure blue, and pixels with more than one changed byte show the mixed colour.
+
+When I hid 6000 random bytes in a 300 by 200 picture, 48216 bits were written but only 24023 of the 180000 pixel bytes changed (13.34%). About half the written bits change nothing, because the low bit of that byte already matched the bit being hidden.
+
+The map also shows the payload filling rows in order from the start of the pixel data, which for a normal BMP is the bottom row of the picture. Every byte after the payload ends is untouched. That pattern is a big part of why plain sequential LSB is easy to detect.
+
 ## How it works
 
 Every colour value in a 24 bit BMP is one byte. Replacing the lowest bit of a byte moves that colour by one step out of 256, which you cannot see.

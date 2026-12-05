@@ -147,6 +147,20 @@ flip_byte "$work/locked.bmp" $((54 + 5 * 8 + 7)) 1
 check "an encrypted payload exits 5" 5 $RUN "$STEG" decode --carrier "$work/locked.bmp"
 expect "with the libsodium message" grep -q "rebuild with libsodium" "$work/stderr"
 
+# diff between the carrier and its encoded copy, the map has to be a bmp
+# of the same size, and an unrelated image is refused
+check "diff the 9000 byte encode" 0 \
+    $RUN "$STEG" diff --original "$work/carrier.bmp" --encoded "$work/encoded.bmp" --map "$work/map.bmp"
+expect "diff found the header" grep -q "bits written      72256$" "$work/stdout"
+expect "diff max delta is 1" grep -q "max delta         1" "$work/stdout"
+expect "diff touched no padding" grep -q "padding touched   0" "$work/stdout"
+expect "map is the same size as the carrier" \
+    test "$(wc -c < "$work/map.bmp")" -eq "$(wc -c < "$work/carrier.bmp")"
+check "the map is a bmp steg can read" 0 $RUN "$STEG" capacity --carrier "$work/map.bmp"
+check "diff refuses images of different sizes" 3 \
+    $RUN "$STEG" diff --original "$work/carrier.bmp" --encoded "$work/tiny.bmp"
+check "diff needs both images" 1 $RUN "$STEG" diff --original "$work/carrier.bmp"
+
 if [ "$failures" -ne 0 ]; then
     echo "$failures cli checks failed"
     exit 1
