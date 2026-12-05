@@ -1,15 +1,23 @@
 # Detection results
 
-How well `steg detect` finds this tool's own LSB embedding, measured on 300 photos, first for the plain sequential mode and then for keyed mode (`encode --encrypt`, format version 2), on the same covers with the same payloads. Every number on this page comes from `make eval` and is in `eval/results.csv`, one line per image, method and rate.
+How well `steg detect` finds this tool's own embedding, measured on 300 photos for three methods on the same covers with the same payloads: plain sequential LSB replacement, keyed mode (`encode --encrypt`, format version 2) and keyed mode with LSB matching (`encode --encrypt --method match`). Every number on this page comes from `make eval` and is in `eval/results.csv`, one line per image, method and rate. The last section is one table of every method against every detector.
 
 ## Summary
 
-Keyed mode fixed what it was built to fix and nothing else.
+Each defense removed exactly the signal it targeted. With all three in place (no plaintext header, scattered positions, ±1 steps), none of the four detectors here does better than chance. That does not make the output undetectable, see below.
+
+**LSB matching** (phase 12):
+
+- **Chi-square, RS and the prefix scan all fell to chance.** At 50% of capacity, RS AUC went from 0.988 (keyed) to 0.500, chi-square from 0.618 to 0.518, and the prefix scan from 0.734 to 0.563. On the matched images RS reads a median rate of 0.015 at 50% of capacity, the same as the 0.016 it reads on clean covers. It sees nothing at all.
+- **The built in verdict flagged 8.0% to 10.0% of matched images** at every payload size from 5% to 100%, against 8.7% of clean images. That is the false positive rate, not detection.
+- **Why:** replacing a low bit moves a value only inside its pair (2k, 2k+1), and chi-square and RS are both built on that asymmetry. A ±1 step crosses into the next pair half the time, so the asymmetry is gone. Detectors aimed at LSB matching exist (histogram characteristic function methods, for example) and are not implemented here.
+
+**Keyed mode** (phase 11) fixed what it was built to fix and nothing else:
 
 - **Signature: 100% to 0%.** Sequential output carries a plaintext 22 byte header at the start of the low bits, so the signature check found every image at every size. Keyed output has no plaintext header, and the check found none of the 1500 keyed images. Its AUC is exactly 0.500.
-- **Prefix scan: lost its length estimate.** It works by finding where a message that starts at the beginning of the image ends. Scattered bits have no end. At 25% of capacity its true positive rate fell from 48.7% to 14.0%, and at 50% from 99.3% to 30.7%. Its median length error at 50% went from 0.170 to 0.390, which is no estimate at all.
-- **RS: no better for the defender, slightly worse.** RS was designed for randomly scattered LSB replacement, and scattering made it more accurate. At 50% of capacity its AUC went from 0.978 to 0.988, its true positive rate from 92.7% to 100%, and its median length error from 0.069 to 0.018. Keyed mode still replaces low bits, and that is the asymmetry RS measures. Hiding the location of the bits does not hide the fact that they were replaced. This is why phase 12 changes how bits are written, not where.
-- **The built in verdict** still flags 100% of keyed images at 50% of capacity and above, because RS does. At 25% it fell from 70.0% to 41.3%, and at 5% from 14.0% to 9.3%, against 8.7% on clean images.
+- **Prefix scan: lost its length estimate.** It works by finding where a message that starts at the beginning of the image ends. Scattered bits have no end. At 25% of capacity its true positive rate fell from 48.7% to 12.7%, and at 50% from 99.3% to 32.0%. Its median length error at 50% went from 0.170 to 0.390, which is no estimate at all.
+- **RS: no better for the defender, slightly worse.** RS was designed for randomly scattered LSB replacement, and scattering made it more accurate. At 50% of capacity its AUC went from 0.978 to 0.988, its true positive rate from 92.7% to 100%, and its median length error from 0.069 to 0.019. Keyed mode still replaces low bits, and that is the asymmetry RS measures. Hiding the location of the bits does not hide the fact that they were replaced. This is why phase 12 changes how bits are written, not where.
+- **The built in verdict** still flags 100% of keyed images at 50% of capacity and above, because RS does. At 25% it fell from 70.0% to 38.7%, and at 5% from 14.0% to 10.0%, against 8.7% on clean images.
 
 The sequential results, which phase 10 measured and which this run reproduced exactly:
 
@@ -35,8 +43,8 @@ I checked the C against a separate NumPy version of the same method on four phot
 
 - **Covers:** 512 by 512 centre crops of the first 300 images (`0001.png` to `0300.png`) of the DIV2K training set (E. Agustsson and R. Timofte, NTIRE 2017), saved as 24 bit BMP with ImageMagick. `eval/fetch_covers.sh` downloads them, checks every source PNG against `eval/div2k_train_hr.sha256`, and crops them. The images themselves are not in the repo.
 - **Payloads:** random bytes, at 0 (clean), 5, 10, 25, 50 and 100% of what `steg capacity` reports. Encrypted payloads look random, so this is the realistic case, and text would be easier to detect. Each payload comes from a fixed seed, so a rerun hides the same bytes.
-- **Methods:** each cover gets every rate twice, once with a plain `steg encode` (sequential) and once with `steg encode --encrypt` (keyed, the password is fixed). `steg capacity --encrypt` gives the same number as plain capacity minus 56 bytes, and the same payload bytes are used for both. The share of low bits used is a little higher for keyed (5.1% against 5.0% at 5%) because it also counts the salt, length block and tag.
-- **Repeatability:** the sequential tables are identical from run to run, and identical to the phase 10 run. Keyed mode draws a fresh salt on every encode, so its bits land in different places each run and its numbers move a little. Over three runs, the keyed true positive rates of the single tests moved by up to 2.7 points at 5% to 50% of capacity, and the built in verdict by up to 3.3 points (38.0% to 41.3% at 25%). The tables below are from the last run. RS at 100% moved more (AUC 0.497 to 0.609), because about half of those images have no RS estimate and which half changes.
+- **Methods:** each cover gets every rate three times, with a plain `steg encode` (sequential), with `steg encode --encrypt` (keyed) and with `steg encode --encrypt --method match` (matched). The password is fixed. `steg capacity --encrypt` gives the same number as plain capacity minus 56 bytes, and the same payload bytes are used for all three. The share of low bits used is a little higher for the keyed methods (5.1% against 5.0% at 5%) because it also counts the salt, length block and tag. Sequential with matching is not measured. Its plaintext header gives it away to the signature check whatever the statistics say.
+- **Repeatability:** the sequential tables are identical from run to run, and identical to the phase 10 run. Keyed mode draws a fresh salt on every encode, so its bits land in different places each run and its numbers move a little. Over four runs, the keyed true positive rates of the single tests moved by up to 2.7 points at 5% to 50% of capacity, and the built in verdict by up to 3.3 points (38.0% to 41.3% at 25%). RS at 100% moved more (AUC 0.497 to 0.609), because about half of those images have no RS estimate and which half changes. Matched mode was measured once. The tables below are from the last run.
 - **Split:** thresholds are picked on the 150 even numbered covers and every rate is reported on the 150 odd numbered ones. The 5% false positive threshold is the smallest score that at most 5% of the clean training covers exceed.
 
 ## Results
@@ -50,11 +58,11 @@ TPR is at the 5% false positive threshold picked on the clean training half, the
 
 | share of capacity | signature, seq | signature, keyed | scan TPR, seq | scan TPR, keyed | scan error, seq | scan error, keyed | RS AUC, seq | RS AUC, keyed | RS TPR, seq | RS TPR, keyed | verdict, seq | verdict, keyed |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 5% | 100.0% | 0.0% | 6.7% | 3.3% | 0.070 | 0.051 | 0.726 | 0.752 | 7.3% | 6.0% | 14.0% | 9.3% |
-| 10% | 100.0% | 0.0% | 10.0% | 6.7% | 0.090 | 0.091 | 0.802 | 0.827 | 8.7% | 8.7% | 18.7% | 15.3% |
-| 25% | 100.0% | 0.0% | 48.7% | 14.0% | 0.120 | 0.209 | 0.914 | 0.946 | 30.0% | 30.0% | 70.0% | 41.3% |
-| 50% | 100.0% | 0.0% | 99.3% | 30.7% | 0.170 | 0.390 | 0.978 | 0.988 | 92.7% | 100.0% | 100.0% | 100.0% |
-| 100% | 100.0% | 0.0% | 100.0% | 100.0% | 0.000 | 0.000 | 0.483 | 0.523 | 48.7% | 52.7% | 100.0% | 100.0% |
+| 5% | 100.0% | 0.0% | 6.7% | 4.0% | 0.070 | 0.051 | 0.726 | 0.751 | 7.3% | 6.0% | 14.0% | 10.0% |
+| 10% | 100.0% | 0.0% | 10.0% | 6.7% | 0.090 | 0.091 | 0.802 | 0.827 | 8.7% | 9.3% | 18.7% | 15.3% |
+| 25% | 100.0% | 0.0% | 48.7% | 12.7% | 0.120 | 0.211 | 0.914 | 0.945 | 30.0% | 29.3% | 70.0% | 38.7% |
+| 50% | 100.0% | 0.0% | 99.3% | 32.0% | 0.170 | 0.390 | 0.978 | 0.988 | 92.7% | 100.0% | 100.0% | 100.0% |
+| 100% | 100.0% | 0.0% | 100.0% | 99.3% | 0.000 | 0.000 | 0.483 | 0.517 | 48.7% | 52.0% | 100.0% | 100.0% |
 
 ### sequential, plain encode
 
@@ -107,21 +115,21 @@ TPR is at the 5% false positive threshold picked on the clean training half, the
 
 | share of capacity | share of low bits used | signature | chi-square p | prefix scan length | rs rate |
 |---|---|---|---|---|---|
-| 5% | 5.1% | 0.500 | 0.504 | 0.514 | 0.752 |
-| 10% | 10.1% | 0.500 | 0.507 | 0.541 | 0.827 |
-| 25% | 25.1% | 0.500 | 0.535 | 0.603 | 0.946 |
-| 50% | 50.0% | 0.500 | 0.608 | 0.741 | 0.988 |
-| 100% | 100.0% | 0.500 | 1.000 | 1.000 | 0.523 |
+| 5% | 5.1% | 0.500 | 0.504 | 0.514 | 0.751 |
+| 10% | 10.1% | 0.500 | 0.511 | 0.534 | 0.827 |
+| 25% | 25.1% | 0.500 | 0.525 | 0.608 | 0.945 |
+| 50% | 50.0% | 0.500 | 0.618 | 0.734 | 0.988 |
+| 100% | 100.0% | 0.500 | 1.000 | 0.996 | 0.517 |
 
 **True positive rate at a threshold that flags 5% of the clean training half**
 
 | share of capacity | signature | chi-square p | prefix scan length | rs rate |
 |---|---|---|---|---|
-| 5% | 0.0% | 6.0% | 3.3% | 6.0% |
-| 10% | 0.0% | 6.7% | 6.7% | 8.7% |
-| 25% | 0.0% | 12.0% | 14.0% | 30.0% |
-| 50% | 0.0% | 26.0% | 30.7% | 100.0% |
-| 100% | 0.0% | 100.0% | 100.0% | 52.7% |
+| 5% | 0.0% | 6.0% | 4.0% | 6.0% |
+| 10% | 0.0% | 7.3% | 6.7% | 9.3% |
+| 25% | 0.0% | 10.0% | 12.7% | 29.3% |
+| 50% | 0.0% | 28.0% | 32.0% | 100.0% |
+| 100% | 0.0% | 100.0% | 99.3% | 52.0% |
 | false positives on the clean report half | 0.0% | 5.3% | 3.3% | 5.3% |
 | threshold | 0.0000 | 0.0000 | 0.3600 | 0.2988 |
 
@@ -129,9 +137,9 @@ TPR is at the 5% false positive threshold picked on the clean training half, the
 
 | share of capacity | flagged |
 |---|---|
-| 5% | 9.3% |
+| 5% | 10.0% |
 | 10% | 15.3% |
-| 25% | 41.3% |
+| 25% | 38.7% |
 | 50% | 100.0% |
 | 100% | 100.0% |
 | clean (false positives) | 8.7% |
@@ -140,11 +148,56 @@ TPR is at the 5% false positive threshold picked on the clean training half, the
 
 | share of capacity | rs mean abs error | rs median abs error | rs with no estimate | scan mean abs error | scan median abs error |
 |---|---|---|---|---|---|
-| 5% | 0.081 | 0.019 | 0 | 0.084 | 0.051 |
-| 10% | 0.078 | 0.021 | 0 | 0.108 | 0.091 |
-| 25% | 0.070 | 0.023 | 0 | 0.204 | 0.209 |
-| 50% | 0.049 | 0.018 | 0 | 0.341 | 0.390 |
-| 100% | 0.046 | 0.044 | 148 | 0.000 | 0.000 |
+| 5% | 0.082 | 0.021 | 0 | 0.084 | 0.051 |
+| 10% | 0.079 | 0.021 | 0 | 0.109 | 0.091 |
+| 25% | 0.068 | 0.022 | 0 | 0.200 | 0.211 |
+| 50% | 0.048 | 0.019 | 0 | 0.346 | 0.390 |
+| 100% | 0.044 | 0.044 | 145 | 0.003 | 0.000 |
+
+### keyed with lsb matching, encode --encrypt --method match
+
+**ROC AUC, clean against stego, report half**
+
+| share of capacity | share of low bits used | signature | chi-square p | prefix scan length | rs rate |
+|---|---|---|---|---|---|
+| 5% | 5.1% | 0.500 | 0.500 | 0.502 | 0.495 |
+| 10% | 10.1% | 0.500 | 0.500 | 0.507 | 0.500 |
+| 25% | 25.1% | 0.500 | 0.501 | 0.526 | 0.501 |
+| 50% | 50.0% | 0.500 | 0.518 | 0.563 | 0.500 |
+| 100% | 100.0% | 0.500 | 0.501 | 0.564 | 0.421 |
+
+**True positive rate at a threshold that flags 5% of the clean training half**
+
+| share of capacity | signature | chi-square p | prefix scan length | rs rate |
+|---|---|---|---|---|
+| 5% | 0.0% | 5.3% | 3.3% | 5.3% |
+| 10% | 0.0% | 5.3% | 4.7% | 5.3% |
+| 25% | 0.0% | 5.3% | 4.7% | 4.0% |
+| 50% | 0.0% | 8.7% | 5.3% | 4.7% |
+| 100% | 0.0% | 5.3% | 7.3% | 2.7% |
+| false positives on the clean report half | 0.0% | 5.3% | 3.3% | 5.3% |
+| threshold | 0.0000 | 0.0000 | 0.3600 | 0.2988 |
+
+**The built in verdict without the signature check** (chi-square p >= 0.95, or prefix scan > 0.36, or RS > 0.3), report half
+
+| share of capacity | flagged |
+|---|---|
+| 5% | 8.0% |
+| 10% | 10.0% |
+| 25% | 8.7% |
+| 50% | 9.3% |
+| 100% | 10.0% |
+| clean (false positives) | 8.7% |
+
+**Length estimates, all covers**
+
+| share of capacity | rs mean abs error | rs median abs error | rs with no estimate | scan mean abs error | scan median abs error |
+|---|---|---|---|---|---|
+| 5% | 0.088 | 0.048 | 0 | 0.080 | 0.051 |
+| 10% | 0.112 | 0.092 | 0 | 0.097 | 0.091 |
+| 25% | 0.222 | 0.238 | 0 | 0.195 | 0.221 |
+| 50% | 0.451 | 0.485 | 0 | 0.397 | 0.450 |
+| 100% | 0.964 | 0.990 | 0 | 0.885 | 0.950 |
 
 **RS on the 300 clean covers**: median +0.016, mean +0.078, 95th percentile +0.299, range -0.181 to +2.047, 7 above 0.5. `steg detect` called 27 of the 300 clean covers evidence (both halves, so this includes the covers the thresholds were picked on).
 <!-- results end -->
@@ -167,6 +220,10 @@ The scan chart shows the cover whose length estimate at 25% has the median error
 
 **Why RS gets better on keyed images.** RS compares how groups of 4 pixels react to flipping low bits, and the formula it solves assumes the replaced bits are spread evenly over the image. Sequential embedding breaks that assumption: at 25% the bottom quarter of the image is fully embedded and the rest is clean, so RS is fitting one rate to two very different regions. Keyed embedding is exactly the case the method was derived for, and its median error drops to about 0.02 at every rate from 5% to 50%. The tail on textured clean covers is unchanged, because it comes from the covers, not the embedding, so the threshold stays at 0.30 and low rates stay hard to flag at a 5% false positive rate.
 
+**RS reads nothing on matched images.** Its median length error at 100% is 0.990: it reads about 0 on images whose every low bit was written. My reading of why: RS works because replacement and the `F1` flip it applies are the same operation, values swapping inside their pairs, so the regular and singular counts shift in a way that depends on how many bits were replaced. When matching changes a value, half the time it steps into the neighbouring pair (2k to 2k−1) instead of making that swap (2k to 2k+1), and the counts end up looking like an untouched cover's.
+
+**Why the prefix scan keeps a trace.** Its AUC on matched images is 0.563 at 50% and 100% of capacity, slightly above chance, while whole image chi-square stays at 0.50 to 0.52. With 150 images per side that is a small effect, and I have not looked into where it comes from.
+
 **What keyed mode does protect.** Without the password, nothing in the image says it was made by this tool, nothing gives the length, and `steg decode` answers the same for a keyed image as for a clean one. What remains is a statistical signal that some low bits were replaced, which RS picks up from about 25% of capacity. A small keyed message (5% of capacity) is flagged about as often as a clean image.
 
 **The combined verdict trades false positives for coverage.** Three tests, each tuned to about 5% false positives on their own, together flagged 8.7% of the clean report half and 27 of all 300 clean covers. That is what the thresholds in `src/detect.h` currently give. A tool meant for real screening would need a lower false positive rate, and these thresholds would catch less.
@@ -174,7 +231,7 @@ The scan chart shows the cover whose length estimate at 25% has the median error
 ## What this does not show
 
 - **One dataset.** DIV2K images were downscaled from larger photos and some may have JPEG history. Raw camera images, screenshots and synthetic images will behave differently, and RS in particular depends a lot on texture.
-- **Two embedding methods, both LSB replacement.** Sequential and keyed differ in where the bits go, not in how they are written. LSB matching (phase 12) is measured separately once it exists.
+- **Chance against these detectors is not undetectable.** All four detectors here are blind to LSB matching by design. Detectors built for it (histogram characteristic function methods, calibrated variants, trained classifiers) are known to find it, especially at high rates. None of them is implemented or measured here.
 - **The detector does not know the keyed order.** That is the realistic case for an attacker without the password, but a detector built for scattered embedding (RS is one) is exactly what keyed mode cannot hide from.
 - **Small numbers.** Each rate is reported on 150 images, so a true positive rate near 50% has a standard error of about 4 percentage points. Differences of a few points between rows mean little.
 - **Thresholds from 150 images.** A 5% false positive threshold set on 150 clean images rests on its top 7 or 8 scores, so the measured false positive rates (3.3% to 5.3%) bounce around the target.
@@ -188,4 +245,16 @@ sudo apt install imagemagick python3-matplotlib
 make eval
 ```
 
-`make eval` builds `steg`, downloads DIV2K (about 3.5 GB, kept in `build/eval/` for the next run, or wherever `COVERS=` points), crops the covers, runs about 3300 detections and 3000 encodes, half of them keyed, rewrites the results section of this file between the markers, and redraws both charts. It took about a minute on four cores after the download, most of it the 1500 Argon2id key derivations for the keyed encodes.
+`make eval` builds `steg`, downloads DIV2K (about 3.5 GB, kept in `build/eval/` for the next run, or wherever `COVERS=` points), crops the covers, runs about 4800 detections and 4500 encodes, two thirds of them keyed, rewrites the results section and the closing table of this file between their markers, and redraws both charts. It took about two minutes on four cores after the download, most of it the 3000 Argon2id key derivations for the keyed encodes.
+
+## Every method against every detector
+
+<!-- summary start -->
+ROC AUC on the report half, 0.5 is chance.
+
+| method | signature, 10% | signature, 50% | chi-square p, 10% | chi-square p, 50% | prefix scan length, 10% | prefix scan length, 50% | rs rate, 10% | rs rate, 50% |
+|---|---|---|---|---|---|---|---|---|
+| sequential, plain encode | 1.000 | 1.000 | 0.514 | 0.622 | 0.877 | 0.987 | 0.802 | 0.978 |
+| keyed, encode --encrypt | 0.500 | 0.500 | 0.511 | 0.618 | 0.534 | 0.734 | 0.827 | 0.988 |
+| keyed with lsb matching, encode --encrypt --method match | 0.500 | 0.500 | 0.500 | 0.518 | 0.507 | 0.563 | 0.500 | 0.500 |
+<!-- summary end -->

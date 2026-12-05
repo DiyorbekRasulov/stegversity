@@ -4,12 +4,13 @@
 #
 # for every cover in the covers folder it hides random bytes at 5, 10,
 # 25, 50 and 100 percent of capacity twice, once with a plain steg encode
-# (sequential) and once with steg encode --encrypt (keyed), runs steg
+# (sequential), once with steg encode --encrypt (keyed) and once with
+# steg encode --encrypt --method match (matched), runs steg
 # detect --json on each result and on the clean cover, and writes one
 # line per run to eval/results.csv
 #
 # the payload bytes are seeded so a rerun hides the same bytes, keyed
-# mode draws a fresh salt every encode, so its bit positions, and with
+# and matched mode draw a fresh salt every encode, so its bit positions, and with
 # them its numbers, move a little from one run to the next
 #
 # then it scores each detector:
@@ -43,7 +44,12 @@ import sys
 import tempfile
 
 RATES = [0.0, 0.05, 0.10, 0.25, 0.50, 1.00]
-METHODS = ["sequential", "keyed"]
+METHODS = ["sequential", "keyed", "matched"]
+LABELS = {
+    "sequential": "sequential, plain encode",
+    "keyed": "keyed, encode --encrypt",
+    "matched": "keyed with lsb matching, encode --encrypt --method match",
+}
 PASSWORD = "evaluation password"
 
 DETECTORS = ["signature", "chi", "scan", "rs"]
@@ -59,6 +65,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 START = "<!-- results start -->"
 END = "<!-- results end -->"
+SUMMARY_START = "<!-- summary start -->"
+SUMMARY_END = "<!-- summary end -->"
 
 # the stored filename is one byte, so it costs as little capacity as possible
 PAYLOAD_NAME = "p"
@@ -100,14 +108,15 @@ def detect(steg, path):
 
 
 def capacity_of(steg, cover, method):
-    extra = ["--encrypt"] if method == "keyed" else []
+    extra = [] if method == "sequential" else ["--encrypt"]
     return int(run([steg, "capacity", "--carrier", cover, "--file", PAYLOAD_NAME] + extra).stdout)
 
 
 def encode(steg, cover, payload, target, method):
-    if method == "keyed":
+    if method != "sequential":
+        extra = ["--method", "match"] if method == "matched" else []
         run([steg, "encode", "--carrier", cover, "--file", payload, "--output", target,
-             "--encrypt", "--password-stdin"], stdin=PASSWORD + "\n")
+             "--encrypt", "--password-stdin"] + extra, stdin=PASSWORD + "\n")
     else:
         run([steg, "encode", "--carrier", cover, "--file", payload, "--output", target])
 
@@ -115,7 +124,7 @@ def encode(steg, cover, payload, target, method):
 def hidden_bytes(method, size):
     # everything written, header and name included, so true_rate is the share of low bits used
     body = 22 + len(PAYLOAD_NAME) + size
-    if method == "keyed":
+    if method != "sequential":
         # salt, length block and body tag
         return 16 + 24 + body + 16
     return body
@@ -252,8 +261,7 @@ def summarise(rows, method):
 
 
 def method_tables(out, method, thresholds, fpr, table, bias):
-    label = {"sequential": "sequential, plain encode", "keyed": "keyed, encode --encrypt"}[method]
-    out.append(f"### {label}")
+    out.append(f"### {LABELS[method]}")
     out.append("")
     out.append("**ROC AUC, clean against stego, report half**")
     out.append("")
@@ -334,18 +342,42 @@ def markdown(rows, results):
     return "\n".join(out)
 
 
+def summary(results):
+    # the closing table of DETECTION.md, every method against every detector
+    rates = [0.10, 0.50]
+    out = []
+    out.append("ROC AUC on the report half, 0.5 is chance.")
+    out.append("")
+    out.append("| method | " + " | ".join(f"{NAMES[d]}, {r:.0%}" for d in DETECTORS for r in rates) + " |")
+    out.append("|---|" + "---|" * (len(DETECTORS) * len(rates)))
+    for method in METHODS:
+        table = {line["rate"]: line for line in results[method][2]}
+        out.append(f"| {LABELS[method]} | " +
+                   " | ".join(f"{table[r][d + '_auc']:.3f}" for d in DETECTORS for r in rates) + " |")
+    return "\n".join(out)
+
+
+def replace_between(content, start, end, text, doc):
+    if start not in content or end not in content:
+        sys.exit(f"error: {doc} has no {start} marker pair")
+    before, rest = content.split(start, 1)
+    _, after = rest.split(end, 1)
+    return before + start + "\n" + text + "\n" + end + after
+
+
 def charts(tables, steg, example_cover, docs):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    fig, ax = plt.subplots(figsize=(7, 5.2), dpi=120)
+    fig, ax = plt.subplots(figsize=(7.5, 5.6), dpi=120)
     xs = [line["rate"] * 100 for line in tables["sequential"]]
+    styles = {"sequential": ("-", None), "keyed": ("--", "none"), "matched": (":", "white")}
     for d, marker, colour in zip(DETECTORS, "os^D", ["C0", "C1", "C2", "C3"]):
-        ax.plot(xs, [line[d + "_auc"] for line in tables["sequential"]], "-" + marker, color=colour,
-                label=f"{NAMES[d]}, sequential")
-        ax.plot(xs, [line[d + "_auc"] for line in tables["keyed"]], "--" + marker, color=colour,
-                mfc="none", label=f"{NAMES[d]}, keyed")
+        for method in METHODS:
+            line_style, face = styles[method]
+            ax.plot(xs, [line[d + "_auc"] for line in tables[method]], line_style + marker, color=colour,
+                    mfc=face, label=f"{NAMES[d]}, {method}")
     ax.axhline(0.5, color="grey", linewidth=0.8, linestyle=":")
     ax.set_xscale("log")
     ax.set_xticks(xs)
@@ -353,9 +385,9 @@ def charts(tables, steg, example_cover, docs):
     ax.set_ylim(0.4, 1.02)
     ax.set_xlabel("payload, share of capacity")
     ax.set_ylabel("ROC AUC on the report half")
-    ax.set_title("steg detect against sequential and keyed LSB replacement")
-    # below the axes, inside it would hide the keyed lines that sit at 0.5
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.15), fontsize=8, ncol=2)
+    ax.set_title("steg detect against sequential, keyed and matched embedding")
+    # below the axes, inside it would hide the lines that sit at 0.5
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.15), fontsize=7, ncol=3)
     ax.grid(alpha=0.3)
     fig.tight_layout()
     fig.savefig(os.path.join(docs, "detection.png"))
@@ -422,7 +454,7 @@ def main():
                 if done % 25 == 0:
                     print(f"{done} of {len(covers)} covers", file=sys.stderr)
 
-    order = {"clean": 0, "sequential": 1, "keyed": 2}
+    order = {"clean": 0, "sequential": 1, "keyed": 2, "matched": 3}
     rows.sort(key=lambda r: (r["index"], order[r["method"]], r["rate"]))
     with open(args.results, "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()), lineterminator="\n")
@@ -436,12 +468,10 @@ def main():
     doc = os.path.join(args.docs, "DETECTION.md")
     with open(doc) as f:
         content = f.read()
-    if START not in content or END not in content:
-        sys.exit(f"error: {doc} has no results markers")
-    before, rest = content.split(START, 1)
-    _, after = rest.split(END, 1)
+    content = replace_between(content, START, END, text, doc)
+    content = replace_between(content, SUMMARY_START, SUMMARY_END, summary(results), doc)
     with open(doc, "w") as f:
-        f.write(before + START + "\n" + text + "\n" + END + after)
+        f.write(content)
 
     # the scan chart shows a typical cover, the one whose length estimate
     # at the example rate has the median error, not a hand picked one

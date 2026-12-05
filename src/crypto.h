@@ -59,9 +59,9 @@ StegStatus crypto_open(const char *password,
  * keyed mode, format version 2
  *
  * one argon2id run on the password and salt gives a master key, and
- * libsodium's kdf splits it into an encryption key and a position key,
- * so the key that decides where bits go is never the key that encrypts
- * them
+ * libsodium's kdf splits it into an encryption key, a position key and
+ * a matching key, so the key that decides where bits go is never the
+ * key that encrypts them
  */
 
 #define CRYPTO_KEY_SIZE 32
@@ -71,6 +71,9 @@ typedef struct
 {
     uint8_t encryption[CRYPTO_KEY_SIZE];
     uint8_t position[CRYPTO_POSITION_KEY_SIZE];
+
+    // only used by --method match, picks up or down for each changed sample
+    uint8_t matching[CRYPTO_POSITION_KEY_SIZE];
 
 } CryptoKeys;
 

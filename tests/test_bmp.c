@@ -10,6 +10,9 @@
 #include "image.h"
 #include "utils.h"
 
+// every existing test here is about replacing the low bit
+static const EmbedMethod replace = { 0 };
+
 /*
  * test_bmp.c
  *
@@ -341,7 +344,7 @@ Test(bmp, encoding_only_changes_low_bits_of_pixel_bytes)
         blob[i] = (uint8_t)(i * 37u + 11u);
     }
 
-    cr_assert_eq(encode_data(image, blob, capacity), STEG_OK);
+    cr_assert_eq(encode_data(image, blob, capacity, &replace), STEG_OK);
 
     uint8_t *out = NULL;
     size_t out_size = 0;

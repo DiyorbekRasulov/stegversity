@@ -11,9 +11,40 @@
  * else to have kept it in bounds
  */
 
-StegStatus encode_data(Image *image, const uint8_t *blob, size_t blob_size)
+uint8_t embed_bit(uint8_t byte, uint8_t bit, const EmbedMethod *method, uint64_t sample)
 {
-    if (image == NULL || blob == NULL)
+    if (!method->match || (byte & 1u) == bit)
+    {
+        return set_lsb(byte, bit);
+    }
+
+    // at the ends only one direction stays inside 0 to 255
+    if (byte == 0)
+    {
+        return 1;
+    }
+
+    if (byte == 255)
+    {
+        return 254;
+    }
+
+    uint8_t input[8];
+
+    write_le64(input, sample);
+
+    /* keyed by the sample index, so the same sample always gets the same coin under one key */
+    if (crypto_prf(method->key, input, sizeof(input)) & 1u)
+    {
+        return (uint8_t)(byte + 1u);
+    }
+
+    return (uint8_t)(byte - 1u);
+}
+
+StegStatus encode_data(Image *image, const uint8_t *blob, size_t blob_size, const EmbedMethod *method)
+{
+    if (image == NULL || blob == NULL || method == NULL)
     {
         return STEG_ERR_USAGE;
     }
@@ -37,7 +68,7 @@ StegStatus encode_data(Image *image, const uint8_t *blob, size_t blob_size)
 
             uint8_t *target = image_byte_at(image, position);
 
-            *target = set_lsb(*target, value);
+            *target = embed_bit(*target, value, method, position);
 
             position++;
         }

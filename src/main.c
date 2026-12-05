@@ -28,7 +28,7 @@ static void print_usage(FILE *out)
     fprintf(out,
             "usage:\n"
             "  steg encode   --carrier image.bmp (--text message | --file secret) --output out.bmp\n"
-            "                [--encrypt [--password-stdin]]\n"
+            "                [--encrypt [--password-stdin]] [--method replace|match]\n"
             "  steg decode   --carrier image.bmp [--output path] [--encrypt [--password-stdin]]\n"
             "  steg capacity --carrier image.bmp [--file secret] [--encrypt]\n"
             "  steg diff     --original image.bmp --encoded out.bmp [--map change.bmp]\n"
@@ -40,6 +40,7 @@ static void print_usage(FILE *out)
             "  steg decode --carrier cat_secret.bmp\n"
             "  steg decode --carrier note.bmp --encrypt\n"
             "  steg encode --carrier cat.bmp --text \"meet at noon\" --output note.bmp --encrypt\n"
+            "  steg encode --carrier cat.bmp --text \"meet at noon\" --output note.bmp --encrypt --method match\n"
             "  steg capacity --carrier cat.bmp --file notes.pdf\n"
             "  steg diff --original cat.bmp --encoded cat_secret.bmp --map change.bmp\n"
             "  steg detect --carrier unknown.bmp\n"
@@ -49,6 +50,10 @@ static void print_usage(FILE *out)
             "\n"
             "--encrypt asks for a password with echo turned off, --password-stdin\n"
             "reads it from the first line of stdin instead, for scripts\n"
+            "\n"
+            "--method match steps each changed byte up or down by one instead of\n"
+            "setting its low bit, which chi-square and rs analysis cannot see the\n"
+            "same way, decode reads both the same and needs no option for it\n"
             "\n"
             "an image encoded with --encrypt has no visible header, so decode has\n"
             "to be told to use a password, without --encrypt it reports no data\n"
@@ -94,6 +99,9 @@ typedef struct
     int encrypt;
     int password_stdin;
 
+    // only used by encode, null means replace
+    const char *method;
+
     // only used by diff
     const char *original;
     const char *encoded;
@@ -126,6 +134,7 @@ static int parse_options(int argc, char *argv[], Options *options)
         { "password-stdin", no_argument, NULL, 'P' },
         { "json", no_argument, NULL, 'J' },
         { "scan", required_argument, NULL, 'S' },
+        { "method", required_argument, NULL, 'm' },
         { NULL, 0, NULL, 0 }
     };
 
@@ -179,6 +188,10 @@ static int parse_options(int argc, char *argv[], Options *options)
 
             case 'S':
                 options->scan = optarg;
+                break;
+
+            case 'm':
+                options->method = optarg;
                 break;
 
             case 'h':
@@ -342,6 +355,27 @@ static int run_encode(const Options *options)
         return STEG_ERR_USAGE;
     }
 
+    int match = 0;
+
+    if (options->method != NULL)
+    {
+        if (strcmp(options->method, "match") == 0)
+        {
+            match = 1;
+        }
+        else if (strcmp(options->method, "replace") != 0)
+        {
+            fprintf(stderr, "steg: --method is replace or match, not '%s'\n", options->method);
+            return STEG_ERR_USAGE;
+        }
+    }
+
+    if (match && !crypto_available())
+    {
+        fprintf(stderr, "steg: this build cannot use --method match, install libsodium and rebuild\n");
+        return STEG_ERR_USAGE;
+    }
+
     uint8_t *carrier = NULL;
     size_t carrier_size = 0;
     uint8_t *secret = NULL;
@@ -406,7 +440,16 @@ static int run_encode(const Options *options)
             code = (int)status;
             goto cleanup;
         }
+    }
 
+    if (match)
+    {
+        status = steg_encode_matched(carrier, carrier_size, payload, payload_size, payload_type,
+                                     name, options->encrypt ? password : NULL,
+                                     &result, &result_size);
+    }
+    else if (options->encrypt)
+    {
         status = steg_encode_encrypted(carrier, carrier_size, payload, payload_size,
                                        payload_type, name, password, &result, &result_size);
     }
@@ -1030,6 +1073,13 @@ int main(int argc, char *argv[])
     if (!parse_options(argc - 1, &argv[1], &options))
     {
         fprintf(stderr, "steg: run steg --help for usage\n");
+        return STEG_ERR_USAGE;
+    }
+
+    // decode reads parity whichever way it was written, so only encode has a use for it
+    if (options.method != NULL && strcmp(command, "encode") != 0)
+    {
+        fprintf(stderr, "steg: --method only goes with encode\n");
         return STEG_ERR_USAGE;
     }
 

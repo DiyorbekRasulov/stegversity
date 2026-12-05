@@ -10,6 +10,9 @@
 #include "fileio.h"
 #include "steg.h"
 
+// every existing test here is about replacing the low bit
+static const EmbedMethod replace = { 0 };
+
 /*
  * test_detect.c
  *
@@ -103,7 +106,7 @@ static void embed_prefix(Image *image, size_t count, uint32_t seed)
         blob[i] = (uint8_t)next_random(&state);
     }
 
-    cr_assert_eq(encode_data(image, blob, count), STEG_OK);
+    cr_assert_eq(encode_data(image, blob, count, &replace), STEG_OK);
 
     free(blob);
 }
@@ -280,7 +283,7 @@ Test(detect, magic_without_a_valid_header_is_not_a_signature)
     /* the magic, then a version this tool has never written */
     uint8_t fake[FORMAT_HEADER_SIZE] = { 'S', 'T', 'E', 'G', 99 };
 
-    cr_assert_eq(encode_data(image, fake, sizeof(fake)), STEG_OK);
+    cr_assert_eq(encode_data(image, fake, sizeof(fake), &replace), STEG_OK);
     cr_assert_eq(detect_signature(image, &signature), STEG_OK);
 
     cr_assert(signature.has_magic);

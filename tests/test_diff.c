@@ -203,3 +203,34 @@ Test(diff, refuses_images_that_are_not_copies)
     free(large);
     free(small);
 }
+
+/*
+ * lsb matching can step 0x80 down to 0x7f, which differs in every bit
+ * but is still one step, diff has to count it as one changed byte with
+ * a delta of 1 and mark it on the map like any other change
+ */
+Test(diff, a_matching_step_across_a_bit_boundary_is_one_change)
+{
+    size_t size = 0;
+    uint8_t *file = bmp_make(8, 4, 0, 54, 0, &size);
+
+    cr_assert_not_null(file);
+
+    Image *a = parse_or_fail(file, size);
+    Image *b = parse_or_fail(file, size);
+    Image *map = NULL;
+    DiffStats stats;
+
+    a->data[5] = 0x80;
+    b->data[5] = 0x7F;
+
+    cr_assert_eq(steg_diff(a, b, &stats, &map), STEG_OK);
+    cr_assert_eq(stats.bytes_changed, 1);
+    cr_assert_eq(stats.max_delta, 1);
+    cr_assert_eq(map->data[5], 255);
+
+    free_image(map);
+    free_image(b);
+    free_image(a);
+    free(file);
+}

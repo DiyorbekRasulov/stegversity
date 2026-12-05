@@ -77,7 +77,8 @@ static StegStatus embed_keyed(Image *image,
                               const FormatHeader *header,
                               const uint8_t *payload,
                               size_t payload_size,
-                              const char *password)
+                              const char *password,
+                              int match)
 {
     StegStatus status = STEG_OK;
     CryptoKeys keys;
@@ -109,7 +110,7 @@ static StegStatus embed_keyed(Image *image,
         goto cleanup;
     }
 
-    status = keyed_embed(image, salt, &keys, inner, inner_size);
+    status = keyed_embed(image, salt, &keys, match, inner, inner_size);
 
 cleanup:
     crypto_wipe(&keys, sizeof(keys));
@@ -124,7 +125,7 @@ cleanup:
     return status;
 }
 
-/* password is null for a plain encode */
+/* password is null for a plain encode, match picks lsb matching over replacement */
 static StegStatus encode_payload(const uint8_t *carrier,
                                  size_t carrier_size,
                                  const uint8_t *payload,
@@ -133,6 +134,7 @@ static StegStatus encode_payload(const uint8_t *carrier,
                                  const char *name,
                                  const char *password,
                                  EncodeMode mode,
+                                 int match,
                                  uint8_t **out_image,
                                  size_t *out_image_size)
 {
@@ -174,7 +176,8 @@ static StegStatus encode_payload(const uint8_t *carrier,
         return STEG_ERR_USAGE;
     }
 
-    if (mode != MODE_PLAIN && !crypto_available())
+    // matching needs real randomness for its steps, which only libsodium gives here
+    if ((mode != MODE_PLAIN || match) && !crypto_available())
     {
         return STEG_ERR_CRYPTO;
     }
@@ -237,7 +240,7 @@ static StegStatus encode_payload(const uint8_t *carrier,
 
     if (mode == MODE_KEYED)
     {
-        status = embed_keyed(image, &header, payload, payload_size, password);
+        status = embed_keyed(image, &header, payload, payload_size, password, match);
 
         if (status == STEG_OK)
         {
@@ -296,7 +299,21 @@ static StegStatus encode_payload(const uint8_t *carrier,
         goto cleanup;
     }
 
-    status = encode_data(image, blob, blob_size);
+    EmbedMethod method;
+
+    memset(&method, 0, sizeof(method));
+    method.match = match;
+
+    /* without a password nothing has to repeat the steps, so a fresh random key picks them */
+    if (match)
+    {
+        status = crypto_random(method.key, sizeof(method.key));
+    }
+
+    if (status == STEG_OK)
+    {
+        status = encode_data(image, blob, blob_size, &method);
+    }
 
     if (status != STEG_OK)
     {
@@ -323,7 +340,7 @@ StegStatus steg_encode(const uint8_t *carrier,
                        size_t *out_image_size)
 {
     return encode_payload(carrier, carrier_size, payload, payload_size, payload_type,
-                          name, NULL, MODE_PLAIN, out_image, out_image_size);
+                          name, NULL, MODE_PLAIN, 0, out_image, out_image_size);
 }
 
 StegStatus steg_encode_encrypted(const uint8_t *carrier,
@@ -342,7 +359,22 @@ StegStatus steg_encode_encrypted(const uint8_t *carrier,
     }
 
     return encode_payload(carrier, carrier_size, payload, payload_size, payload_type,
-                          name, password, MODE_KEYED, out_image, out_image_size);
+                          name, password, MODE_KEYED, 0, out_image, out_image_size);
+}
+
+StegStatus steg_encode_matched(const uint8_t *carrier,
+                               size_t carrier_size,
+                               const uint8_t *payload,
+                               size_t payload_size,
+                               uint8_t payload_type,
+                               const char *name,
+                               const char *password,
+                               uint8_t **out_image,
+                               size_t *out_image_size)
+{
+    return encode_payload(carrier, carrier_size, payload, payload_size, payload_type, name,
+                          password, password == NULL ? MODE_PLAIN : MODE_KEYED, 1,
+                          out_image, out_image_size);
 }
 
 StegStatus steg_encode_encrypted_v1(const uint8_t *carrier,
@@ -361,7 +393,7 @@ StegStatus steg_encode_encrypted_v1(const uint8_t *carrier,
     }
 
     return encode_payload(carrier, carrier_size, payload, payload_size, payload_type,
-                          name, password, MODE_V1_ENCRYPTED, out_image, out_image_size);
+                          name, password, MODE_V1_ENCRYPTED, 0, out_image, out_image_size);
 }
 
 /*

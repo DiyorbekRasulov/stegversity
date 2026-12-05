@@ -154,11 +154,16 @@ StegStatus crypto_derive_keys(const char *password,
 
     StegStatus status = derive_key(password, salt, master);
 
-    /* subkey 1 encrypts, subkey 2 picks positions, the same master key never does either */
+    /*
+     * subkey 1 encrypts, subkey 2 picks positions, subkey 3 picks the
+     * matching steps, the same master key never does any of them
+     */
     if (status == STEG_OK &&
         (crypto_kdf_derive_from_key(out->encryption, sizeof(out->encryption), 1, KEYED_CONTEXT,
                                     master) != 0 ||
          crypto_kdf_derive_from_key(out->position, sizeof(out->position), 2, KEYED_CONTEXT,
+                                    master) != 0 ||
+         crypto_kdf_derive_from_key(out->matching, sizeof(out->matching), 3, KEYED_CONTEXT,
                                     master) != 0))
     {
         status = STEG_ERR_CRYPTO;

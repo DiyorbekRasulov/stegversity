@@ -224,6 +224,31 @@ if "$STEG" --help | grep -q "this build has encryption"; then
         $RUN "$STEG" decode --carrier "$work/encoded.bmp" --output "$work/plain_again.bin" \
         --password-stdin
 
+    # lsb matching, plain and keyed, decode needs no option to read either
+    check "encode --method match" 0 \
+        $RUN "$STEG" encode --carrier "$work/carrier.bmp" --text "matched words" \
+        --output "$work/matched.bmp" --method match
+    check "decode a matched image" 0 $RUN "$STEG" decode --carrier "$work/matched.bmp"
+    expect "matched text comes back exactly" test "$(cat "$work/stdout")" = "matched words"
+    check "diff a matched image" 0 \
+        $RUN "$STEG" diff --original "$work/carrier.bmp" --encoded "$work/matched.bmp"
+    expect "matching moves no byte by more than 1" grep -q "max delta         1" "$work/stdout"
+    check_input "encode --encrypt --method match" 0 "hunter2" \
+        $RUN "$STEG" encode --carrier "$work/carrier.bmp" --file "$work/secret.bin" \
+        --output "$work/sealed_matched.bmp" --encrypt --password-stdin --method match
+    check_input "decode a keyed matched image" 0 "hunter2" \
+        $RUN "$STEG" decode --carrier "$work/sealed_matched.bmp" --output "$work/opened_matched.bin" \
+        --password-stdin
+    expect "keyed matched file is identical" cmp -s "$work/secret.bin" "$work/opened_matched.bin"
+    check "encode --method replace is the default spelled out" 0 \
+        $RUN "$STEG" encode --carrier "$work/carrier.bmp" --text a --output "$work/replaced.bmp" \
+        --method replace
+    check "an unknown --method is refused" 1 \
+        $RUN "$STEG" encode --carrier "$work/carrier.bmp" --text a --output "$work/nope.bmp" --method flip
+    expect "and nothing is written" test ! -e "$work/nope.bmp"
+    check "--method only goes with encode" 1 \
+        $RUN "$STEG" decode --carrier "$work/matched.bmp" --method match
+
     # the flag says encrypted but 14 bytes cannot hold salt, nonce and tag
     check_input "an encrypted flag on a plain payload exits 5" 5 "hunter2" \
         $RUN "$STEG" decode --carrier "$work/locked.bmp" --password-stdin
@@ -233,6 +258,9 @@ else
     expect "nothing written for --encrypt" test ! -e "$work/enc.bmp"
     check "an encrypted payload exits 5" 5 $RUN "$STEG" decode --carrier "$work/locked.bmp"
     expect "with the libsodium message" grep -q "rebuild with libsodium" "$work/stderr"
+    check "encode refuses --method match without libsodium" 1 \
+        $RUN "$STEG" encode --carrier "$work/carrier.bmp" --text a --output "$work/enc.bmp" --method match
+    expect "nothing written for --method match" test ! -e "$work/enc.bmp"
     check "decode --encrypt refuses without libsodium" 5 \
         $RUN "$STEG" decode --carrier "$work/locked.bmp" --encrypt
 fi

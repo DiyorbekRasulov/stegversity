@@ -513,3 +513,113 @@ Test(steg, header_bit_flips_are_caught_except_payload_type)
     free(encoded);
     free(file);
 }
+
+/*
+ * every method with and without a password, at full capacity with a
+ * name, has to give back exactly what went in, the decoder is never
+ * told which method was used
+ */
+#ifdef HAVE_SODIUM
+
+Test(steg, every_method_and_password_combination_round_trips)
+{
+    size_t size = 0;
+    uint8_t *file = make_carrier(48, 40, &size);
+
+    for (int match = 0; match <= 1; match++)
+    {
+        for (int keyed = 0; keyed <= 1; keyed++)
+        {
+            const char *password = keyed ? "hunter2" : NULL;
+            size_t capacity = capacity_of(file, size, 8, keyed);
+            uint8_t *payload = malloc(capacity);
+            uint8_t *encoded = NULL;
+            size_t encoded_size = 0;
+            StegPayload out;
+            StegStatus status;
+
+            cr_assert_not_null(payload);
+
+            for (size_t i = 0; i < capacity; i++)
+            {
+                payload[i] = (uint8_t)(i * 29u + (unsigned int)(match * 2 + keyed));
+            }
+
+            if (match)
+            {
+                status = steg_encode_matched(file, size, payload, capacity, PAYLOAD_FILE, "data.bin",
+                                             password, &encoded, &encoded_size);
+            }
+            else if (keyed)
+            {
+                status = steg_encode_encrypted(file, size, payload, capacity, PAYLOAD_FILE, "data.bin",
+                                               password, &encoded, &encoded_size);
+            }
+            else
+            {
+                status = steg_encode(file, size, payload, capacity, PAYLOAD_FILE, "data.bin",
+                                     &encoded, &encoded_size);
+            }
+
+            cr_assert_eq(status, STEG_OK, "match %d keyed %d", match, keyed);
+
+            status = keyed ? steg_decode_encrypted(encoded, encoded_size, password, &out)
+                           : steg_decode(encoded, encoded_size, &out);
+
+            cr_assert_eq(status, STEG_OK, "match %d keyed %d", match, keyed);
+            cr_assert_eq(out.size, capacity);
+            cr_assert_eq(memcmp(out.data, payload, capacity), 0, "match %d keyed %d", match, keyed);
+            cr_assert_str_eq(out.name, "data.bin");
+
+            // the same pixel bytes, each moved by at most one whichever method wrote them
+            for (size_t i = 54; i < size; i++)
+            {
+                int delta = (int)encoded[i] - (int)file[i];
+
+                cr_assert(delta >= -1 && delta <= 1, "byte %zu moved by %d", i, delta);
+            }
+
+            steg_free_payload(&out);
+            free(encoded);
+            free(payload);
+        }
+    }
+
+    free(file);
+}
+
+Test(steg, matching_refuses_what_replacing_refuses)
+{
+    size_t size = 0;
+    uint8_t *file = make_carrier(16, 16, &size);
+    size_t capacity = capacity_of(file, size, 0, 0);
+    uint8_t *payload = calloc(capacity + 1, 1);
+    uint8_t *encoded = NULL;
+    size_t encoded_size = 0;
+
+    cr_assert_not_null(payload);
+    cr_assert_eq(steg_encode_matched(file, size, payload, capacity + 1, PAYLOAD_RAW, NULL, NULL,
+                                     &encoded, &encoded_size), STEG_ERR_CAPACITY);
+    cr_assert_null(encoded);
+
+    free(payload);
+    free(file);
+}
+
+#else
+
+Test(steg, a_build_without_libsodium_refuses_matching)
+{
+    size_t size = 0;
+    uint8_t *file = make_carrier(16, 16, &size);
+    uint8_t *encoded = NULL;
+    size_t encoded_size = 0;
+
+    cr_assert_eq(steg_encode_matched(file, size, (const uint8_t *)"a", 1, PAYLOAD_TEXT, NULL, NULL,
+                                     &encoded, &encoded_size), STEG_ERR_CRYPTO);
+    cr_assert_null(encoded);
+
+    free(file);
+}
+
+#endif

@@ -87,6 +87,24 @@ StegStatus steg_encode_encrypted(const uint8_t *carrier,
                                  size_t *out_image_size);
 
 /*
+ * the same as steg_encode, or steg_encode_encrypted when password is
+ * not null, but each bit goes in by lsb matching instead of replacing
+ * the low bit, see encode.h, the image decodes exactly the same way
+ *
+ * returns STEG_ERR_CRYPTO on a build without libsodium, which is where
+ * the random steps come from
+ */
+StegStatus steg_encode_matched(const uint8_t *carrier,
+                               size_t carrier_size,
+                               const uint8_t *payload,
+                               size_t payload_size,
+                               uint8_t payload_type,
+                               const char *name,
+                               const char *password,
+                               uint8_t **out_image,
+                               size_t *out_image_size);
+
+/*
  * the version 1 encrypted layout, a plaintext header in front of the
  * ciphertext, which is what --encrypt wrote before keyed mode
  *

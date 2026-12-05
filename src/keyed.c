@@ -128,6 +128,7 @@ size_t keyed_capacity(const Image *image, size_t name_length)
 /* writes bytes starting at sealed bit number first, in permuted order */
 static void write_bits(Image *image,
                        const KeyedPermutation *perm,
+                       const EmbedMethod *method,
                        uint64_t first,
                        const uint8_t *bytes,
                        size_t count)
@@ -141,7 +142,7 @@ static void write_bits(Image *image,
             uint8_t *target = image_byte_at(image, sample);
 
             /* most significant bit first, the same as version 1 */
-            *target = set_lsb(*target, get_bit(bytes[i], bit));
+            *target = embed_bit(*target, get_bit(bytes[i], bit), method, sample);
         }
     }
 }
@@ -171,6 +172,7 @@ static void read_bits(const Image *image,
 StegStatus keyed_embed(Image *image,
                        const uint8_t salt[CRYPTO_SALT_SIZE],
                        const CryptoKeys *keys,
+                       int match,
                        const uint8_t *inner,
                        size_t inner_size)
 {
@@ -187,11 +189,14 @@ StegStatus keyed_embed(Image *image,
 
     StegStatus status = STEG_OK;
     KeyedPermutation perm;
+    EmbedMethod method;
     uint8_t length_plain[KEYED_LENGTH_SIZE];
     uint8_t length_block[KEYED_LENGTH_BLOCK];
     uint8_t *body = malloc(inner_size + CRYPTO_TAG_SIZE);
 
     memset(&perm, 0, sizeof(perm));
+    method.match = match;
+    memcpy(method.key, keys->matching, sizeof(method.key));
 
     if (body == NULL)
     {
@@ -221,16 +226,18 @@ StegStatus keyed_embed(Image *image,
     if (status == STEG_OK)
     {
         /* the salt goes first in plain order, it is needed before any key exists */
-        status = encode_data(image, salt, CRYPTO_SALT_SIZE);
+        status = encode_data(image, salt, CRYPTO_SALT_SIZE, &method);
     }
 
     if (status == STEG_OK)
     {
-        write_bits(image, &perm, 0, length_block, sizeof(length_block));
-        write_bits(image, &perm, (uint64_t)KEYED_LENGTH_BLOCK * 8u, body, inner_size + CRYPTO_TAG_SIZE);
+        write_bits(image, &perm, &method, 0, length_block, sizeof(length_block));
+        write_bits(image, &perm, &method, (uint64_t)KEYED_LENGTH_BLOCK * 8u, body,
+                   inner_size + CRYPTO_TAG_SIZE);
     }
 
     keyed_permutation_wipe(&perm);
+    crypto_wipe(&method, sizeof(method));
     free(body);
 
     return status;

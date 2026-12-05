@@ -9,6 +9,9 @@
 #include "image.h"
 #include "utils.h"
 
+// every existing test here is about replacing the low bit
+static const EmbedMethod replace = { 0 };
+
 /*
  * test_encode.c
  *
@@ -52,7 +55,7 @@ Test(encode, round_trip_with_header_and_name)
     uint8_t *file = NULL;
     Image *image = make_image(103, 37, &file);
 
-    cr_assert_eq(encode_data(image, blob, blob_size), STEG_OK);
+    cr_assert_eq(encode_data(image, blob, blob_size, &replace), STEG_OK);
 
     uint8_t fixed[FORMAT_HEADER_SIZE];
     FormatHeader parsed;
@@ -94,7 +97,7 @@ Test(encode, changes_only_low_bits_and_skips_padding)
     cr_assert_not_null(blob);
     memset(blob, 0xFF, capacity);
 
-    cr_assert_eq(encode_data(image, blob, capacity), STEG_OK);
+    cr_assert_eq(encode_data(image, blob, capacity, &replace), STEG_OK);
 
     const uint8_t *before = &file[54];
     size_t row_bytes = 101u * 3u;
@@ -137,10 +140,10 @@ Test(encode, capacity_is_exact)
     cr_assert_not_null(blob);
 
     /* one over must fail and must not touch a single pixel */
-    cr_assert_eq(encode_data(image, blob, capacity + 1), STEG_ERR_CAPACITY);
+    cr_assert_eq(encode_data(image, blob, capacity + 1, &replace), STEG_ERR_CAPACITY);
     cr_assert_eq(memcmp(image->data, &file[54], image->data_size), 0);
 
-    cr_assert_eq(encode_data(image, blob, capacity), STEG_OK);
+    cr_assert_eq(encode_data(image, blob, capacity, &replace), STEG_OK);
 
     free(blob);
     free_image(image);
@@ -153,7 +156,7 @@ Test(encode, empty_payload_changes_nothing)
     Image *image = make_image(10, 10, &file);
     uint8_t unused = 0;
 
-    cr_assert_eq(encode_data(image, &unused, 0), STEG_OK);
+    cr_assert_eq(encode_data(image, &unused, 0, &replace), STEG_OK);
     cr_assert_eq(memcmp(image->data, &file[54], image->data_size), 0);
 
     free_image(image);
@@ -193,7 +196,7 @@ Test(encode, crc_catches_one_flipped_payload_bit)
     uint8_t *file = NULL;
     Image *image = make_image(20, 20, &file);
 
-    cr_assert_eq(encode_data(image, blob, blob_size), STEG_OK);
+    cr_assert_eq(encode_data(image, blob, blob_size, &replace), STEG_OK);
 
     /* flip the hidden bit in the carrier byte that holds payload bit 5 */
     image->data[FORMAT_HEADER_SIZE * 8 + 5] ^= 1u;
@@ -214,3 +217,166 @@ Test(encode, crc_catches_one_flipped_payload_bit)
     free(blob);
     free(file);
 }
+
+/* ---- lsb matching ---- */
+
+static EmbedMethod matching(uint8_t seed)
+{
+    EmbedMethod method;
+
+    method.match = 1;
+
+    for (size_t i = 0; i < sizeof(method.key); i++)
+    {
+        method.key[i] = (uint8_t)(seed + i * 11u);
+    }
+
+    return method;
+}
+
+Test(encode, matching_sets_the_parity_and_moves_by_at_most_one)
+{
+    EmbedMethod method = matching(1);
+
+    for (unsigned int value = 0; value < 256; value++)
+    {
+        for (uint8_t bit = 0; bit < 2; bit++)
+        {
+            for (uint64_t sample = 0; sample < 16; sample++)
+            {
+                uint8_t out = embed_bit((uint8_t)value, bit, &method, sample);
+                int delta = (int)out - (int)value;
+
+                cr_assert_eq(out & 1u, bit, "value %u bit %u", value, bit);
+                cr_assert(delta >= -1 && delta <= 1, "value %u went to %u", value, out);
+
+                // a byte that already holds the bit is left alone
+                if ((value & 1u) == bit)
+                {
+                    cr_assert_eq(out, value);
+                }
+            }
+        }
+    }
+}
+
+Test(encode, matching_steps_inwards_at_0_and_255)
+{
+    EmbedMethod method = matching(1);
+
+    for (uint64_t sample = 0; sample < 64; sample++)
+    {
+        cr_assert_eq(embed_bit(0, 1, &method, sample), 1);
+        cr_assert_eq(embed_bit(255, 0, &method, sample), 254);
+        cr_assert_eq(embed_bit(0, 0, &method, sample), 0);
+        cr_assert_eq(embed_bit(255, 1, &method, sample), 255);
+    }
+}
+
+Test(encode, replacing_never_crosses_a_pair)
+{
+    for (unsigned int value = 0; value < 256; value++)
+    {
+        cr_assert_eq(embed_bit((uint8_t)value, 0, &replace, 0), value & 0xFEu);
+        cr_assert_eq(embed_bit((uint8_t)value, 1, &replace, 0), value | 1u);
+    }
+}
+
+#ifdef HAVE_SODIUM
+
+/* the steps have to go both ways about equally, otherwise matching has an asymmetry of its own */
+Test(encode, matching_steps_up_and_down_about_equally)
+{
+    EmbedMethod method = matching(7);
+    size_t up = 0;
+
+    for (uint64_t sample = 0; sample < 10000; sample++)
+    {
+        up += embed_bit(100, 1, &method, sample) == 101;
+    }
+
+    /* 10000 fair coins land within 5000 +- 300 far beyond 99.9% of the time, and the key is fixed */
+    cr_assert(up > 4700 && up < 5300, "%zu of 10000 steps went up", up);
+}
+
+Test(encode, matching_steps_depend_on_the_key)
+{
+    EmbedMethod a = matching(7);
+    EmbedMethod again = matching(7);
+    EmbedMethod b = matching(8);
+    size_t same = 0;
+
+    for (uint64_t sample = 0; sample < 1000; sample++)
+    {
+        uint8_t x = embed_bit(100, 1, &a, sample);
+
+        cr_assert_eq(x, embed_bit(100, 1, &again, sample));
+        same += x == embed_bit(100, 1, &b, sample);
+    }
+
+    // two unrelated keys agree on about half the coins
+    cr_assert(same > 400 && same < 600, "%zu of 1000 steps matched under another key", same);
+}
+
+/* 0x80 holding a 1 can step down to 0x7f, one step that changes every bit */
+Test(encode, a_step_down_from_0x80_flips_every_bit)
+{
+    EmbedMethod method = matching(7);
+    int found = 0;
+
+    for (uint64_t sample = 0; sample < 64 && !found; sample++)
+    {
+        found = embed_bit(0x80, 1, &method, sample) == 0x7F;
+    }
+
+    cr_assert(found);
+}
+
+Test(encode, matched_image_decodes_and_moves_each_byte_by_at_most_one)
+{
+    uint8_t *file = NULL;
+    Image *image = make_image(101, 13, &file);
+    size_t samples = image_usable_bytes(image);
+    size_t capacity = samples / 8;
+    uint8_t *before = malloc(samples);
+    uint8_t *blob = malloc(capacity);
+    uint8_t *back = malloc(capacity);
+    EmbedMethod method = matching(3);
+    size_t crossed = 0;
+
+    cr_assert(before != NULL && blob != NULL && back != NULL);
+
+    for (size_t i = 0; i < samples; i++)
+    {
+        before[i] = *image_byte_at(image, i);
+    }
+
+    for (size_t i = 0; i < capacity; i++)
+    {
+        blob[i] = (uint8_t)(i * 37u + 11u);
+    }
+
+    cr_assert_eq(encode_data(image, blob, capacity, &method), STEG_OK);
+    cr_assert_eq(decode_bytes(image, 0, capacity, back), STEG_OK);
+    cr_assert_eq(memcmp(back, blob, capacity), 0);
+
+    for (size_t i = 0; i < samples; i++)
+    {
+        int delta = (int)*image_byte_at(image, i) - (int)before[i];
+
+        cr_assert(delta >= -1 && delta <= 1, "sample %zu moved by %d", i, delta);
+
+        /* a change above bit 0 is the step into the next pair that replacing never makes */
+        crossed += ((*image_byte_at(image, i) ^ before[i]) & 0xFEu) != 0;
+    }
+
+    cr_assert_gt(crossed, 0);
+
+    free(back);
+    free(blob);
+    free(before);
+    free_image(image);
+    free(file);
+}
+
+#endif

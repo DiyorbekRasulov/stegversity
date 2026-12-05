@@ -47,6 +47,7 @@ static void fixed_keys(CryptoKeys *keys, uint8_t seed)
 {
     fill_key(keys->encryption, sizeof(keys->encryption), seed);
     fill_key(keys->position, sizeof(keys->position), (uint8_t)(seed + 100u));
+    fill_key(keys->matching, sizeof(keys->matching), (uint8_t)(seed + 200u));
 }
 
 /* ---- the permutation ---- */
@@ -195,7 +196,7 @@ static void seal_fixed(Sealed *s, uint32_t width, uint32_t height)
     s->file = make_carrier(width, height, &s->file_size);
 
     cr_assert_eq(bmp_parse(s->file, s->file_size, &s->image), STEG_OK);
-    cr_assert_eq(keyed_embed(s->image, salt, &s->keys, s->inner, s->inner_size), STEG_OK);
+    cr_assert_eq(keyed_embed(s->image, salt, &s->keys, 0, s->inner, s->inner_size), STEG_OK);
 }
 
 static void free_sealed(Sealed *s)

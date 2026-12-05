@@ -93,10 +93,14 @@ size_t keyed_capacity(const Image *image, size_t name_length);
  * writes salt and the sealed length and body into image, inner is the
  * version 1 header, name and payload, the caller has already checked
  * it fits with keyed_capacity
+ *
+ * with match set every bit, the salt too, is written by lsb matching
+ * with the steps picked by keys->matching, see encode.h
  */
 StegStatus keyed_embed(Image *image,
                        const uint8_t salt[CRYPTO_SALT_SIZE],
                        const CryptoKeys *keys,
+                       int match,
                        const uint8_t *inner,
                        size_t inner_size);
 

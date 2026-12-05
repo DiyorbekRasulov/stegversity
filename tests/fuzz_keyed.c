@@ -41,6 +41,7 @@ static void fixed_keys(CryptoKeys *keys)
     for (size_t i = 0; i < sizeof(keys->position); i++)
     {
         keys->position[i] = (uint8_t)(i * 13u + 5u);
+        keys->matching[i] = (uint8_t)(i * 17u + 3u);
     }
 }
 
@@ -88,7 +89,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     if (keyed_capacity(image, 0) >= sizeof(message) - 1 &&
         format_serialize(&header, message, sizeof(message) - 1, &blob, &blob_size) == STEG_OK)
     {
-        if (keyed_embed(image, salt, &keys, blob, blob_size) != STEG_OK ||
+        // the input's length picks the method, so both get exercised
+        if (keyed_embed(image, salt, &keys, (int)(size & 1u), blob, blob_size) != STEG_OK ||
             keyed_extract(image, &keys, &inner, &inner_size) != STEG_OK ||
             inner_size != blob_size || memcmp(inner, blob, blob_size) != 0)
         {

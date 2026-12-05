@@ -132,9 +132,10 @@ Hiding `meet at noon` with no filename takes 128 salt bits plus `(24 + 34 + 16) 
 master     = Argon2id(password, salt)                  crypto_pwhash, interactive limits, 32 bytes
 encryption = KDF(master, id 1, context "stegkey2")     crypto_kdf_derive_from_key, 32 bytes
 position   = KDF(master, id 2, context "stegkey2")     crypto_kdf_derive_from_key, 16 bytes
+matching   = KDF(master, id 3, context "stegkey2")     crypto_kdf_derive_from_key, 16 bytes
 ```
 
-The master key is never used directly. The encryption key only seals, the position key only orders, so learning one says nothing about the other. The code is `crypto_derive_keys` in `src/crypto.c`.
+The master key is never used directly. The encryption key only seals, the position key only orders, and the matching key only picks the ±1 steps of `--method match` (below), so learning one says nothing about the others. The code is `crypto_derive_keys` in `src/crypto.c`.
 
 Both blocks use XChaCha20-Poly1305 (`crypto_aead_xchacha20poly1305_ietf`) with the encryption key. The 24 byte nonce is the block's counter as 8 little endian bytes followed by 16 zero bytes. The associated data is the ASCII string `steg v2 len` for the length block and `steg v2 body` for the body.
 
@@ -180,3 +181,7 @@ A build without libsodium cannot derive keys, so it refuses `decode --encrypt` w
 ## Filenames
 
 The stored filename came from whoever made the image, so `steg decode` never opens it as given. Without `--output` it refuses an empty name, `.`, `..`, or anything containing `/`, `\`, a byte below 0x20 or 0x7F (`steg_name_is_safe`), and then creates the file with `fopen(name, "wbx")`, which fails instead of overwriting a file that already exists.
+
+## LSB matching
+
+`--method match` changes how a bit is written, not where or in what format, so nothing in this file changes for it and the decoder does not know which method was used. A byte whose low bit already holds the bit is left alone, as with replacement. Otherwise it becomes `byte + 1` or `byte - 1`: always `+1` at 0 and always `-1` at 255, and in between the low bit of SipHash-2-4 of the sample index (8 bytes, little endian) picks, keyed with a fresh random 16 byte key for a plain encode or with the matching key in keyed mode. The code is `embed_bit` in `src/encode.c`. In keyed mode the salt is written the same way, since the keys exist before anything is written.

@@ -60,6 +60,16 @@ I did not write any of the cryptography. Argon2id, the KDF, SipHash for the Feis
 
 Keyed mode costs 56 bytes of room (salt, length block and tag), which `capacity --encrypt` takes off. It is only built in when `pkg-config` finds libsodium (`sudo apt install libsodium-dev`). Without it `--help` says so on its last line, `encode --encrypt` and `decode --encrypt` are refused rather than quietly storing plaintext, and an old encrypted image exits with 5. The browser version is built without it.
 
+## LSB matching
+
+```
+build/release/steg encode --carrier carrier.bmp --file notes.pdf --output secret.bmp --encrypt --method match
+```
+
+By default a bit goes in by setting the low bit of the byte. `--method match` leaves a byte alone when its low bit is already right, and otherwise steps it up or down by one at random (only up from 0, only down from 255). The low bit comes out the same, so `decode` reads it without being told. Each byte still moves by at most 1, but values now cross into the neighbouring pair half the time, and that is what chi-square and RS cannot see (numbers below). One step can change every bit of a byte, 0x80 to 0x7F for example, which `steg diff` counts as one changed byte with a delta of 1.
+
+The up or down choice comes from libsodium: a fresh random key for a plain encode, and a third key split from the password in keyed mode. A build without libsodium refuses `--method match`. It works with or without `--encrypt`, but without it the plaintext header still gives the image away.
+
 ## How it works
 
 Every colour value in a 24 bit BMP is one byte. I replace the lowest bit of each byte with one bit of the data, which moves that colour by one step out of 256. This is the diagram from `src/encode.h`:
@@ -121,7 +131,9 @@ One picture does not say how often each test works, so `make eval` measures them
 - Without it, the best test is the prefix scan. With the threshold set to flag 5% of clean photos, it caught 99.3% of photos carrying 50% of capacity, 48.7% at 25% and 6.7% at 5%, so small payloads are close to invisible to it.
 - RS ranks images well but is thrown off by a few heavily textured clean photos, one of which read 2.05. At the same 5% false positive rate it caught 92.7% at 50% and 7.3% at 5%.
 
-Keyed mode was then measured on the same covers and payloads. It did what it was built for: the signature check went from 100% to 0%, and the prefix scan lost its length estimate (at 25% of capacity it caught 14.0% instead of 48.7%). RS did not get weaker. It is designed for randomly scattered LSB replacement, which is what keyed mode is, so at 50% of capacity it caught 100% of keyed images against 92.7% of sequential ones, and its median length error fell from 0.069 to 0.018. Scattering hides where the bits are, not that low bits were replaced. Changing how bits are written is the next step.
+Keyed mode was then measured on the same covers and payloads. It did what it was built for: the signature check went from 100% to 0%, and the prefix scan lost its length estimate (at 25% of capacity it caught 12.7% instead of 48.7%). RS did not get weaker. It is designed for randomly scattered LSB replacement, which is what keyed mode is, so at 50% of capacity it caught 100% of keyed images against 92.7% of sequential ones, and its median length error fell from 0.069 to 0.019. Scattering hides where the bits are, not that low bits were replaced.
+
+LSB matching on top of keyed mode took that away too. At 50% of capacity, RS AUC fell from 0.988 to 0.500, and the built in verdict flagged 8.0% to 10.0% of matched images at every size, the same as its 8.7% false positive rate on clean photos. That means these four detectors are blind to it, not that it is undetectable. Detectors made for LSB matching exist, and I have not implemented any.
 
 The verdict uses the thresholds from that run: chi-square p of at least 0.95, a prefix scan past 36%, or an RS estimate above 0.30. Together they flagged 8.7% of the clean photos they were scored on. Exit code 8 means evidence, 0 means none. RS cannot give an estimate when close to 100% of the low bits were replaced, because the quadratic flattens out there. Chi-square is the test that catches those images.
 
@@ -177,9 +189,9 @@ make test
 make sanitize
 ```
 
-`make test` runs 116 Criterion unit tests (88 in a build without libsodium) and then `tests/cli_test.sh`, which drives the real binary through encode, decode, capacity, diff, detect and encryption and checks every exit code. One unit test checks that reading past the end of an image aborts, so a line saying `Assertion ... failed` in the output is expected.
+`make test` runs 126 Criterion unit tests (93 in a build without libsodium) and then `tests/cli_test.sh`, which drives the real binary through encode, decode, capacity, diff, detect and encryption and checks every exit code. One unit test checks that reading past the end of an image aborts, so a line saying `Assertion ... failed` in the output is expected.
 
-`make sanitize` runs all of that under AddressSanitizer and UndefinedBehaviorSanitizer, and `make memcheck` runs it under Valgrind. `make coverage` prints line coverage, which is 86.31% of the 1665 lines in `src/`. Most of what is missing is error handling for things that are hard to cause in a test, like a failed write or the terminal prompt.
+`make sanitize` runs all of that under AddressSanitizer and UndefinedBehaviorSanitizer, and `make memcheck` runs it under Valgrind. `make coverage` prints line coverage, which is 86.59% of the 1708 lines in `src/`. Most of what is missing is error handling for things that are hard to cause in a test, like a failed write or the terminal prompt.
 
 ```
 sudo apt install clang libclang-rt-18-dev
@@ -197,6 +209,10 @@ The browser version needs [emsdk](https://emscripten.org/docs/getting_started/do
 - Every header field, in the BMP and in the payload header, is checked before it is used to size an allocation or index into a buffer. The payload length is checked against what the image can hold before anything is allocated.
 - The stored filename is never trusted. Without `--output`, decode refuses names like `../evil`, `.` or anything with a slash or a control character, and will not overwrite a file that already exists.
 - LSB embedding is detectable. Plain sequential LSB like this does not hide that a message exists, it only hides it from someone who is not looking. `steg detect` above is the attack, and without `--encrypt` the plaintext header alone gives every image away.
+- The attack and defense in three steps, measured on 300 photos at 50% of capacity ([docs/DETECTION.md](docs/DETECTION.md)):
+  1. Plain encode: the plaintext header gives away 100% of images, and without it the prefix scan still catches 99.3%.
+  2. `--encrypt` removes the header and scatters the bits, so the signature catches 0% and the prefix scan 32.0%. RS still catches 100%, because the low bits are still replaced.
+  3. `--encrypt --method match` steps values by ±1 instead. RS AUC drops to 0.500, and the built in verdict flags 9.3%, against 8.7% of clean photos. All four detectors here are blind to it, but detectors built for LSB matching exist.
 - Without `--encrypt`, anyone who runs this tool on the image gets the data.
 - `--encrypt` hides what the message says, how long it is, its filename, and that this tool made the image. It does not hide that low bits were replaced. RS finds keyed images at 50% of capacity as reliably as sequential ones, see [docs/DETECTION.md](docs/DETECTION.md). Small payloads are much harder to find.
 - Images encrypted before keyed mode still have a plaintext header with the length and the original filename, for example `notes.pdf`. Encoding them again with the current version fixes that.
@@ -214,7 +230,7 @@ src/image.c     BMP parsing and writing, every header check lives here
 src/format.c    writes and validates the 22 byte payload header
 src/crypto.c    the libsodium calls, key derivation, encryption and wiping keys
 src/keyed.c     keyed mode, the salt, the feistel permutation and the sealed blocks
-src/encode.c    writes bits into the low bit of each pixel byte
+src/encode.c    writes bits into the low bit of each pixel byte, by replacing or by matching
 src/decode.c    reads them back
 src/diff.c      compares an original and an encoded image, makes the change map
 src/detect.c    steganalysis, the signature check, chi-square with its prefix scan, and RS
