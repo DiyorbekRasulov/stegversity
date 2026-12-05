@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -58,7 +59,10 @@ static void print_usage(FILE *out)
             "an image encoded with --encrypt has no visible header, so decode has\n"
             "to be told to use a password, without --encrypt it reports no data\n"
             "\n"
-            "detect looks for signs of hidden data in any 24 bit bmp, not just\n"
+            "carriers are 24 bit bmp or 8 bit png, the output keeps the carrier's\n"
+            "format unless --output ends in .png or .bmp, then it is converted\n"
+            "\n"
+            "detect looks for signs of hidden data in any carrier, not just\n"
             "ones this tool made, and exits 8 when it finds some\n"
             "\n"
             "exit codes: 0 ok, 1 bad arguments, 2 file error, 3 not a supported\n"
@@ -75,6 +79,88 @@ static int fail(const char *what, StegStatus status)
     fprintf(stderr, "steg: %s: %s\n", what, steg_status_string(status));
 
     return (int)status;
+}
+
+/*
+ * "not a format this tool understands" is all a status can say, the
+ * one case common enough to deserve more is a 16 bit png, which looks
+ * like any other png to the person holding it
+ */
+static void explain_format_error(const char *path)
+{
+    uint8_t *bytes = NULL;
+    size_t size = 0;
+
+    if (path != NULL && read_file(path, &bytes, &size) == STEG_OK && png_is_sixteen_bit(bytes, size))
+    {
+        fprintf(stderr, "steg: %s has 16 bits per channel, only 8 bit pngs are supported, "
+                        "convert it with: convert in.png -depth 8 out.png\n", path);
+    }
+
+    free(bytes);
+}
+
+/* whether path ends in extension, ignoring case, so out.PNG counts too */
+static int has_extension(const char *path, const char *extension)
+{
+    size_t length = strlen(path);
+    size_t wanted = strlen(extension);
+
+    return length > wanted && strcasecmp(&path[length - wanted], extension) == 0;
+}
+
+/*
+ * the output of encode keeps the carrier's format unless its name asks
+ * for the other one, then the carrier is converted before anything is
+ * hidden, so the bits land where the decoder of that format looks
+ */
+static StegStatus convert_for_output(const char *output, uint8_t **carrier, size_t *carrier_size)
+{
+    Image *image = NULL;
+    Image *converted = NULL;
+    uint8_t *bytes = NULL;
+    size_t size = 0;
+
+    StegStatus status = image_parse(*carrier, *carrier_size, &image);
+
+    // a carrier that does not parse is left for steg_encode to report
+    if (status != STEG_OK)
+    {
+        return STEG_OK;
+    }
+
+    ImageFormat wanted = image->format;
+
+    if (has_extension(output, ".png"))
+    {
+        wanted = IMAGE_PNG;
+    }
+    else if (has_extension(output, ".bmp"))
+    {
+        wanted = IMAGE_BMP;
+    }
+
+    if (wanted != image->format)
+    {
+        status = image_convert(image, wanted, &converted);
+
+        if (status == STEG_OK)
+        {
+            status = image_serialize(converted, &bytes, &size);
+        }
+
+        if (status == STEG_OK)
+        {
+            free(*carrier);
+            *carrier = bytes;
+            *carrier_size = size;
+        }
+    }
+
+    free_image(converted);
+    free_image(image);
+
+    return status;
 }
 
 /* the part of a path after the last slash, which is what gets stored */
@@ -389,6 +475,11 @@ static int run_encode(const Options *options)
     memset(password, 0, sizeof(password));
 
     StegStatus status = read_file(options->carrier, &carrier, &carrier_size);
+
+    if (status == STEG_OK)
+    {
+        status = convert_for_output(options->output, &carrier, &carrier_size);
+    }
 
     if (status != STEG_OK)
     {
@@ -1083,37 +1174,45 @@ int main(int argc, char *argv[])
         return STEG_ERR_USAGE;
     }
 
+    int code = STEG_OK;
+
     if (strcmp(command, "diff") == 0)
     {
-        return run_diff(&options);
+        code = run_diff(&options);
     }
-
-    if (options.carrier == NULL)
+    else if (options.carrier == NULL)
     {
         fprintf(stderr, "steg: --carrier is required\n");
         return STEG_ERR_USAGE;
     }
-
-    if (strcmp(command, "detect") == 0)
+    else if (strcmp(command, "detect") == 0)
     {
-        return run_detect(&options);
+        code = run_detect(&options);
     }
-
-    if (options.json || options.scan != NULL)
+    else if (options.json || options.scan != NULL)
     {
         fprintf(stderr, "steg: --json and --scan only go with detect\n");
         return STEG_ERR_USAGE;
     }
-
-    if (strcmp(command, "encode") == 0)
+    else if (strcmp(command, "encode") == 0)
     {
-        return run_encode(&options);
+        code = run_encode(&options);
+    }
+    else if (strcmp(command, "decode") == 0)
+    {
+        code = run_decode(&options);
+    }
+    else
+    {
+        code = run_capacity(&options);
     }
 
-    if (strcmp(command, "decode") == 0)
+    if (code == STEG_ERR_FORMAT)
     {
-        return run_decode(&options);
+        explain_format_error(options.carrier);
+        explain_format_error(options.original);
+        explain_format_error(options.encoded);
     }
 
-    return run_capacity(&options);
+    return code;
 }

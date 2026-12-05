@@ -57,6 +57,10 @@ LIBS = $(shell pkg-config --libs libsodium)
 endif
 endif
 
+# png carriers need libpng, unlike libsodium it is not optional, see check-libpng
+PNG_CFLAGS = $(shell pkg-config --cflags libpng 2>/dev/null)
+LIBS += $(shell pkg-config --libs libpng 2>/dev/null)
+
 # detect.c needs log, exp, sqrt and lgamma from the c maths library
 LIBS += -lm
 
@@ -86,7 +90,7 @@ TOOL_OBJS = $(OUT)/tests/tools/make_bmp.o $(OUT)/tests/bmp_helper.o
 CRITERION_CFLAGS = $(shell pkg-config --cflags criterion 2>/dev/null)
 CRITERION_LIBS = $(shell pkg-config --libs criterion 2>/dev/null)
 
-.PHONY: all debug sanitize coverage test memcheck fuzz wasm wasm-check clean check-criterion check-emcc eval
+.PHONY: all debug sanitize coverage test memcheck fuzz wasm wasm-check clean check-criterion check-emcc check-libpng eval
 
 all: $(BIN)
 
@@ -138,7 +142,7 @@ memcheck:
 # other, each with its own corpus so neither inherits the other's inputs
 FUZZ_SECONDS ?= 60
 FUZZ_FLAGS = -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all
-FUZZ_HARNESSES = decode detect keyed
+FUZZ_HARNESSES = decode detect keyed png
 FUZZ_BINS = $(FUZZ_HARNESSES:%=build/fuzz/fuzz_%)
 
 fuzz: $(FUZZ_BINS) build/release/steg
@@ -153,19 +157,29 @@ fuzz: $(FUZZ_BINS) build/release/steg
 	        --text "a seed with something hidden in it" \
 	        --output build/fuzz/corpus_$$harness/encoded.bmp || exit 1; \
 	done
+	# the png harness starts from pngs instead, a bmp seed would only
+	# ever be refused at the signature
+	rm -f build/fuzz/corpus_png/*.bmp
+	cp tests/fixtures/rgb.png tests/fixtures/rgba.png tests/fixtures/palette.png \
+	    tests/fixtures/gray16.png build/fuzz/corpus_png/
+	./build/release/steg encode --carrier tests/fixtures/rgba.png \
+	    --text "a seed with something hidden in it" \
+	    --output build/fuzz/corpus_png/encoded.png
 	./build/fuzz/fuzz_decode -max_total_time=$(FUZZ_SECONDS) -print_final_stats=1 \
 	    -artifact_prefix=build/fuzz/ build/fuzz/corpus_decode
 	./build/fuzz/fuzz_detect -max_total_time=$(FUZZ_SECONDS) -print_final_stats=1 \
 	    -artifact_prefix=build/fuzz/detect- build/fuzz/corpus_detect
 	./build/fuzz/fuzz_keyed -max_total_time=$(FUZZ_SECONDS) -print_final_stats=1 \
 	    -artifact_prefix=build/fuzz/keyed- build/fuzz/corpus_keyed
+	./build/fuzz/fuzz_png -max_total_time=$(FUZZ_SECONDS) -print_final_stats=1 \
+	    -artifact_prefix=build/fuzz/png- build/fuzz/corpus_png
 
 build/fuzz/fuzz_%: $(filter-out src/main.c,$(SRCS)) tests/fuzz_%.c
 	@command -v clang >/dev/null || { \
 	    echo "error: make fuzz needs clang, on ubuntu run: sudo apt install clang libclang-rt-18-dev" >&2; \
 	    exit 1; }
 	@mkdir -p $(dir $@)
-	clang -D_GNU_SOURCE $(SODIUM_CPPFLAGS) $(WARNINGS) $(FUZZ_FLAGS) -Isrc -o $@ $^ $(LIBS)
+	clang -D_GNU_SOURCE $(SODIUM_CPPFLAGS) $(PNG_CFLAGS) $(WARNINGS) $(FUZZ_FLAGS) -Isrc -o $@ $^ $(LIBS)
 
 # not part of make test, it downloads about 3.5 gb the first time and
 # runs steg encode and detect about 6300 times, COVERS can point the
@@ -178,9 +192,12 @@ eval: $(BIN)
 
 # the web page links the same sources as the cli, minus main.c, plus
 # web/wasm_api.c, which is the only thing javascript calls, and
-# web/exports.txt lists the functions javascript is allowed to see
+# web/exports.txt lists the functions javascript is allowed to see,
+# emscripten ships its own libpng and zlib, USE_LIBPNG fetches and
+# builds them the first time and is needed on compile and link both
 WASM_OUT = build/web
-WASM_FLAGS = -O2 -sMODULARIZE=1 -sEXPORT_NAME=createSteg -sALLOW_MEMORY_GROWTH=1 \
+WASM_PNG = -sUSE_LIBPNG=1
+WASM_FLAGS = -O2 $(WASM_PNG) -sMODULARIZE=1 -sEXPORT_NAME=createSteg -sALLOW_MEMORY_GROWTH=1 \
              -sENVIRONMENT=web,node -sEXPORTED_FUNCTIONS=@web/exports.txt \
              -sEXPORTED_RUNTIME_METHODS=HEAPU8,UTF8ToString,stringToUTF8,lengthBytesUTF8
 WASM_SRCS = $(filter-out src/main.c,$(SRCS)) web/wasm_api.c
@@ -202,7 +219,7 @@ $(WASM_OUT)/steg.js: $(WASM_OBJS) web/exports.txt
 
 build/wasm/%.o: src/%.c | check-emcc
 	@mkdir -p $(dir $@)
-	emcc -D_GNU_SOURCE $(WARNINGS) -O2 -c $< -o $@
+	emcc -D_GNU_SOURCE $(WASM_PNG) $(WARNINGS) -O2 -c $< -o $@
 
 build/wasm/%.o: web/%.c | check-emcc
 	@mkdir -p $(dir $@)
@@ -210,6 +227,13 @@ build/wasm/%.o: web/%.c | check-emcc
 
 wasm-check: wasm build/release/steg build/release/make_bmp
 	sh tests/wasm_check.sh build/release/steg build/release/make_bmp $(WASM_OUT)/steg.js
+
+check-libpng:
+	@pkg-config --exists libpng || { \
+	    echo "error: pkg-config cannot find libpng" >&2; \
+	    echo "  ubuntu or debian: sudo apt install libpng-dev pkg-config" >&2; \
+	    echo "  macos: brew install libpng pkg-config" >&2; \
+	    exit 1; }
 
 check-criterion:
 	@pkg-config --exists criterion || { \
@@ -231,13 +255,18 @@ $(OUT)/%.o: src/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
+# the only file that includes png.h
+$(OUT)/pngfile.o: src/pngfile.c | check-libpng
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(PNG_CFLAGS) $(CFLAGS) -c $< -o $@
+
 $(OUT)/tests/tools/%.o: tests/tools/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -Itests -c $< -o $@
 
 $(OUT)/tests/%.o: tests/%.c | check-criterion
 	@mkdir -p $(dir $@)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc $(CRITERION_CFLAGS) -c $< -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc $(CRITERION_CFLAGS) $(PNG_CFLAGS) -c $< -o $@
 
 clean:
 	rm -rf build

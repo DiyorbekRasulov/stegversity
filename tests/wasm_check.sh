@@ -1,8 +1,9 @@
 #!/bin/sh
 #
 # checks that the webassembly build and the native binary agree, the
-# same carrier and payload have to give byte identical images, and the
-# native decoder has to read what the wasm build wrote
+# same carrier and payload have to give byte identical bmps and pngs
+# with identical pixels, and the native decoder has to read what the
+# wasm build wrote
 #
 # usage: tests/wasm_check.sh path/to/steg path/to/make_bmp build/web/steg.js
 
@@ -39,5 +40,19 @@ for fixture in tests/fixtures/*.bmp; do
     cmp "$work/native_fixture.bmp" "$work/wasm_fixture.bmp"
 done
 echo "ok    every fixture encodes the same in wasm and native"
+
+# emscripten links its own zlib, which may compress the same rows to
+# different bytes than the system one, so a png only has to match
+# pixel for pixel, steg diff checks the rgb bytes and the alpha
+for fixture in tests/fixtures/rgb.png tests/fixtures/rgba.png tests/fixtures/palette.png; do
+    "$STEG" encode --carrier "$fixture" --text "fixture check" --output "$work/native_fixture.png"
+    node tests/wasm_encode.js "$GLUE" "$fixture" "$work/wasm_fixture.png" text "fixture check"
+    if ! cmp -s "$work/native_fixture.png" "$work/wasm_fixture.png"; then
+        "$STEG" diff --original "$work/native_fixture.png" --encoded "$work/wasm_fixture.png" \
+            | grep -q "^bytes changed     0 "
+    fi
+    "$STEG" decode --carrier "$work/wasm_fixture.png" | grep -q "fixture check"
+done
+echo "ok    every png fixture gives the same pixels in wasm and native"
 
 echo "all wasm checks passed"

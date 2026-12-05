@@ -15,7 +15,16 @@
 #                detect tests need real photo noise, which a gradient
 #                does not have, written by pillow like normal.bmp
 #
-# pillow cannot write the last two on its own, so their headers are
+# the png fixtures are all written by pillow
+#
+# rgb.png        8 bit rgb
+# rgba.png       8 bit rgba, the left 8 columns fully transparent with
+#                colours that are not black, the next 8 half transparent,
+#                and a text chunk the encoder is expected to drop
+# palette.png    a 64 colour palette image, which libpng hands over as rgb
+# gray16.png     16 bit grey, which the parser has to refuse
+#
+# pillow cannot write the last two bmps on its own, so their headers are
 # packed with struct following the microsoft bitmap documentation
 #
 # the icc profile pillow builds carries a creation date, so running
@@ -102,11 +111,31 @@ def write_photo(path):
     crop.save(path, format="BMP")
 
 
+def write_pngs():
+    from PIL import PngImagePlugin
+
+    picture(61, 40).save(os.path.join(HERE, "rgb.png"))
+
+    rgba = picture(48, 32).convert("RGBA")
+    rgba.putdata([(r, g, b, 0 if i % 48 < 8 else 128 if i % 48 < 16 else 255)
+                  for i, (r, g, b, _) in enumerate(rgba.getdata())])
+    info = PngImagePlugin.PngInfo()
+    info.add_text("Comment", "written by make_fixtures.py")
+    rgba.save(os.path.join(HERE, "rgba.png"), pnginfo=info)
+
+    picture(40, 30).convert("P", palette=Image.ADAPTIVE, colors=64).save(os.path.join(HERE, "palette.png"))
+
+    gray = Image.new("I;16", (16, 16))
+    gray.putdata([(x * 16 + y) * 257 for y in range(16) for x in range(16)])
+    gray.save(os.path.join(HERE, "gray16.png"))
+
+
 def main():
     picture(61, 40).save(os.path.join(HERE, "normal.bmp"), format="BMP")
     write_photo(os.path.join(HERE, "photo.bmp"))
     write_top_down(os.path.join(HERE, "top_down.bmp"))
     write_v5_icc(os.path.join(HERE, "v5_icc.bmp"))
+    write_pngs()
 
 
 if __name__ == "__main__":

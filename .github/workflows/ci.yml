@@ -22,7 +22,7 @@ jobs:
       - name: install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libcriterion-dev libsodium-dev valgrind clang libclang-rt-18-dev
+          sudo apt-get install -y build-essential pkg-config libcriterion-dev libsodium-dev libpng-dev valgrind clang libclang-rt-18-dev
 
       # newer kernels randomise memory layout with more bits than asan
       # expects, and it can crash before main without this
@@ -65,6 +65,7 @@ jobs:
             build/fuzz/crash-*
             build/fuzz/detect-crash-*
             build/fuzz/keyed-crash-*
+            build/fuzz/png-crash-*
           if-no-files-found: ignore
 
   # the web page is the same c code built with emscripten, the version is
@@ -81,7 +82,7 @@ jobs:
       - name: install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libcriterion-dev
+          sudo apt-get install -y build-essential pkg-config libcriterion-dev libpng-dev
 
       - name: install emsdk 7.0.2
         run: |

@@ -6,11 +6,19 @@ The code that writes and reads the version 1 header is `format_serialize` and `f
 
 ## Where the bits go
 
-The carrier is a 24 bit uncompressed BMP. The pixel bytes are taken in the order they sit in the file, starting at the pixel offset, and the padding at the end of each row is skipped (`image_byte_at` in `src/image.c`). For a normal BMP the first row in the file is the bottom row of the picture, so the data starts in the bottom left corner.
+The carrier is a 24 bit uncompressed BMP or an 8 bit PNG. For a BMP the pixel bytes are taken in the order they sit in the file, starting at the pixel offset, and the padding at the end of each row is skipped (`image_byte_at` in `src/image.c`). For a normal BMP the first row in the file is the bottom row of the picture, so the data starts in the bottom left corner.
 
 Each byte of the payload format takes the low bit of 8 pixel bytes, most significant bit first. So an image with `u` usable pixel bytes holds `u / 8` bytes of header plus filename plus payload, and `steg capacity` prints whatever is left once the header and filename are taken out.
 
 Nothing else in the file is touched. The BMP header, row padding and any bytes after the pixel array (a V5 header can keep an ICC colour profile there) come out exactly as they went in.
+
+### PNG
+
+A PNG carrier is decoded by libpng into rows of red, green and blue bytes, top row first, with no padding, so the samples run red, green, blue, pixel by pixel from the top left corner. Palette and grey images are expanded to RGB first, and 16 bit images are refused.
+
+In an image with an alpha channel, a pixel whose alpha is 0 holds no samples at all. Its three bytes are skipped and the numbering carries on at the next visible pixel, so `u` counts only visible pixels times 3. Any other alpha, even 1, counts as visible. Alpha itself is never written to. Keyed mode numbers samples the same way, so the permutation only ever lands on visible pixels.
+
+The PNG is then encoded again from scratch, as RGB or RGBA. Only the pixels survive: text, EXIF, colour profiles and every other ancillary chunk are dropped, and libpng adds an sRGB chunk. The compressed bytes depend on the zlib that wrote them, so two PNGs with the same pixels need not be byte identical.
 
 ## Layout
 

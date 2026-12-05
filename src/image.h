@@ -13,7 +13,9 @@
  * again, the rest of the engine only ever sees samples, through
  * image_usable_bytes and image_byte_at, and never the file format
  *
- * the only format so far is bmp
+ * two formats so far, 24 bit bmp, which is kept byte for byte, and 8
+ * bit png, which is decoded to rgb or rgba and encoded again on the
+ * way out, see pngfile.c
  *
  * a bmp is a header followed by rows of pixels
  * the header tells us where the pixels start, how wide the
@@ -26,7 +28,8 @@
 
 typedef enum
 {
-    IMAGE_BMP
+    IMAGE_BMP,
+    IMAGE_PNG
 
 } ImageFormat;
 
@@ -67,6 +70,16 @@ typedef struct
 
     size_t trailer_size;
 
+    // png only, one alpha byte per pixel, null when the file had no alpha channel
+    uint8_t *alpha;
+
+    /*
+     * png only, the pixels whose alpha is not 0, in order, which are the
+     * only ones that hold samples, null when that is every pixel
+     */
+    uint32_t *visible;
+    size_t visible_count;
+
 } Image;
 
 /*
@@ -97,6 +110,37 @@ StegStatus bmp_parse(const uint8_t *buffer, size_t size, Image **out_image);
  */
 StegStatus bmp_serialize(const Image *image, uint8_t **out_buffer, size_t *out_size);
 
+/*
+ * a copy of image in the other format, so a png carrier can be written
+ * out as a bmp or the other way round, the caller frees it
+ *
+ * a bmp has no alpha, so a png's transparency is dropped and every
+ * pixel holds samples in the copy
+ */
+StegStatus image_convert(const Image *image, ImageFormat format, Image **out_image);
+
+// whether buffer starts with the 8 byte png signature
+int png_has_magic(const uint8_t *buffer, size_t size);
+
+// whether buffer is a png with 16 bits per channel, which png_parse refuses
+int png_is_sixteen_bit(const uint8_t *buffer, size_t size);
+
+/*
+ * builds an image out of a whole png file in memory, 8 bits per channel
+ * only, palette and grey files come out as rgb
+ *
+ * width, height and the decoded size are checked before anything is
+ * decompressed, so a small file cannot ask for a huge allocation
+ */
+StegStatus png_parse(const uint8_t *buffer, size_t size, Image **out_image);
+
+/*
+ * turns an image from png_parse back into a png, rgb or rgba, not
+ * interlaced, with none of the original's text, exif or colour
+ * profile chunks
+ */
+StegStatus png_serialize(const Image *image, uint8_t **out_buffer, size_t *out_size);
+
 // reads an image off disk, a thin wrapper round read_file and image_parse
 StegStatus load_image(const char *filename, Image **out_image);
 
@@ -109,9 +153,10 @@ void free_image(Image *image);
 /*
  * how many pixel bytes we are actually willing to touch
  *
- * the padding bytes at the end of each row are skipped because
- * other programs are allowed to rewrite them, so anything we
- * hid in there could quietly disappear
+ * the padding bytes at the end of each bmp row are skipped because
+ * other programs are allowed to rewrite them, so anything we hid in
+ * there could quietly disappear, the same goes for png alpha bytes
+ * and the colour of fully transparent png pixels
  */
 size_t image_usable_bytes(const Image *image);
 

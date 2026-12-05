@@ -305,13 +305,161 @@ StegStatus bmp_serialize(const Image *image, uint8_t **out_buffer, size_t *out_s
 
 StegStatus image_parse(const uint8_t *buffer, size_t size, Image **out_image)
 {
-    // bmp_parse checks the magic itself, this is where other formats will branch off
+    // bmp_parse checks its own magic, so anything that is not a png goes there
+    if (png_has_magic(buffer, size))
+    {
+        return png_parse(buffer, size, out_image);
+    }
+
     return bmp_parse(buffer, size, out_image);
 }
 
 StegStatus image_serialize(const Image *image, uint8_t **out_buffer, size_t *out_size)
 {
+    if (image != NULL && image->format == IMAGE_PNG)
+    {
+        return png_serialize(image, out_buffer, out_size);
+    }
+
     return bmp_serialize(image, out_buffer, out_size);
+}
+
+/* the pixel at row, column of the picture as the eye sees it, top row first, in rgb order */
+static void pixel_rgb(const Image *image, size_t row, size_t column, uint8_t rgb[3])
+{
+    if (image->format == IMAGE_PNG)
+    {
+        memcpy(rgb, &image->data[row * image->row_stride + column * 3u], 3);
+        return;
+    }
+
+    // bmp rows are bottom first unless the height was negative, and each pixel is blue green red
+    size_t stored_row = image->top_down ? row : image->height - 1u - row;
+    const uint8_t *bgr = &image->data[stored_row * image->row_stride + column * 3u];
+
+    rgb[0] = bgr[2];
+    rgb[1] = bgr[1];
+    rgb[2] = bgr[0];
+}
+
+/* a plain bottom up bmp with a 54 byte header, the layout every reader understands */
+static StegStatus make_bmp(const Image *source, Image *out)
+{
+    out->format = IMAGE_BMP;
+    out->row_stride = row_stride_for(source->width, 3);
+    out->data_size = out->row_stride * source->height;
+    out->header_size = BMP_MIN_HEADER;
+    out->header = calloc(BMP_MIN_HEADER, 1);
+    out->data = calloc(out->data_size, 1);
+
+    if (out->header == NULL || out->data == NULL)
+    {
+        return STEG_ERR_MEMORY;
+    }
+
+    /* the png side was capped at 64 mb of pixels, so every size here fits in 32 bits */
+    uint8_t *header = out->header;
+
+    header[0] = 'B';
+    header[1] = 'M';
+    write_le32(&header[2], (uint32_t)(BMP_MIN_HEADER + out->data_size));
+    write_le32(&header[BMP_OFFSET_PIXELS], BMP_MIN_HEADER);
+    write_le32(&header[BMP_OFFSET_DIB_SIZE], BMP_MIN_DIB);
+    write_le32(&header[BMP_OFFSET_WIDTH], source->width);
+    write_le32(&header[BMP_OFFSET_HEIGHT], source->height);
+    write_le16(&header[BMP_OFFSET_PLANES], 1);
+    write_le16(&header[BMP_OFFSET_BPP], 24);
+    write_le32(&header[BMP_OFFSET_COMPRESSION], BMP_BI_RGB);
+    write_le32(&header[34], (uint32_t)out->data_size);
+
+    for (size_t row = 0; row < source->height; row++)
+    {
+        uint8_t *line = &out->data[(source->height - 1u - row) * out->row_stride];
+
+        for (size_t column = 0; column < source->width; column++)
+        {
+            uint8_t rgb[3];
+
+            pixel_rgb(source, row, column, rgb);
+            line[column * 3u] = rgb[2];
+            line[column * 3u + 1u] = rgb[1];
+            line[column * 3u + 2u] = rgb[0];
+        }
+    }
+
+    return STEG_OK;
+}
+
+/* an rgb png with no alpha, a bmp never has any */
+static StegStatus make_png(const Image *source, Image *out)
+{
+    out->format = IMAGE_PNG;
+    out->top_down = 1;
+    out->row_stride = (size_t)source->width * 3u;
+    out->data_size = out->row_stride * source->height;
+    out->data = malloc(out->data_size);
+
+    if (out->data == NULL)
+    {
+        return STEG_ERR_MEMORY;
+    }
+
+    for (size_t row = 0; row < source->height; row++)
+    {
+        for (size_t column = 0; column < source->width; column++)
+        {
+            pixel_rgb(source, row, column, &out->data[row * out->row_stride + column * 3u]);
+        }
+    }
+
+    return STEG_OK;
+}
+
+StegStatus image_convert(const Image *image, ImageFormat format, Image **out_image)
+{
+    if (image == NULL || out_image == NULL)
+    {
+        return STEG_ERR_USAGE;
+    }
+
+    *out_image = NULL;
+
+    Image *out = calloc(1, sizeof(Image));
+
+    if (out == NULL)
+    {
+        return STEG_ERR_MEMORY;
+    }
+
+    out->width = image->width;
+    out->height = image->height;
+    out->channels = 3;
+
+    // a png gets the same cap on decoded pixels here as png_parse gives one read from a file
+    StegStatus status = STEG_OK;
+
+    if (format == IMAGE_BMP)
+    {
+        status = make_bmp(image, out);
+    }
+    else if ((uint64_t)image->width * image->height * 4u > FILEIO_MAX_SIZE)
+    {
+        status = STEG_ERR_FORMAT;
+    }
+    else
+    {
+        status = make_png(image, out);
+    }
+
+    if (status != STEG_OK)
+    {
+        free_image(out);
+        return status;
+    }
+
+    *out_image = out;
+
+    return STEG_OK;
 }
 
 StegStatus load_image(const char *filename, Image **out_image)
@@ -376,6 +524,8 @@ void free_image(Image *image)
     free(image->header);
     free(image->data);
     free(image->trailer);
+    free(image->alpha);
+    free(image->visible);
 
     /* then free the image struct itself */
     free(image);
@@ -386,6 +536,11 @@ size_t image_usable_bytes(const Image *image)
     if (image == NULL)
     {
         return 0;
+    }
+
+    if (image->visible != NULL)
+    {
+        return image->visible_count * 3u;
     }
 
     /* width times channels is the row without its padding on the end */
@@ -399,6 +554,12 @@ uint8_t *image_byte_at(const Image *image, size_t index)
      * the assert is here to catch a future caller that forgets
      */
     assert(index < image_usable_bytes(image));
+
+    // a png with transparent pixels skips them, its rows have no padding
+    if (image->visible != NULL)
+    {
+        return &image->data[(size_t)image->visible[index / 3u] * 3u + index % 3u];
+    }
 
     size_t bytes_per_row = (size_t)image->width * (size_t)image->channels;
 

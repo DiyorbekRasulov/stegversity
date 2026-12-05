@@ -298,6 +298,35 @@ check "--json only goes with detect" 1 $RUN "$STEG" capacity --carrier "$PHOTO" 
 check "--scan to a folder that does not exist" 2 \
     $RUN "$STEG" detect --carrier "$PHOTO" --scan "$work/nope/scan.csv"
 
+# png carriers, the output keeps the carrier's format unless --output names the other one
+check "capacity of an rgba png" 0 $RUN "$STEG" capacity --carrier "$FIXTURES/rgba.png"
+expect "only the 40 visible columns count" test "$(cat "$work/stdout")" = "458"
+check "encode into a png" 0 \
+    $RUN "$STEG" encode --carrier "$FIXTURES/rgba.png" --text "inside a png" --output "$work/out.png"
+expect "the output is a png" test "$(head -c 4 "$work/out.png" | tail -c 3)" = "PNG"
+check "decode the png" 0 $RUN "$STEG" decode --carrier "$work/out.png"
+expect "png text comes back exactly" test "$(cat "$work/stdout")" = "inside a png"
+check "diff two pngs" 0 \
+    $RUN "$STEG" diff --original "$FIXTURES/rgba.png" --encoded "$work/out.png" --map "$work/map.png"
+expect "png diff found the header" grep -q "bits written      272$" "$work/stdout"
+expect "the png map is a png" test "$(head -c 4 "$work/map.png" | tail -c 3)" = "PNG"
+check "detect a png" 8 $RUN "$STEG" detect --carrier "$work/out.png"
+expect "png detect found the header" grep -q "a valid steg header, 34 hidden bytes" "$work/stdout"
+check "a png carrier written out as a bmp" 0 \
+    $RUN "$STEG" encode --carrier "$FIXTURES/rgba.png" --text "now a bmp" --output "$work/from_png.BMP"
+expect "the output is a bmp" test "$(head -c 2 "$work/from_png.BMP")" = "BM"
+check "decode the converted bmp" 0 $RUN "$STEG" decode --carrier "$work/from_png.BMP"
+expect "converted text comes back exactly" test "$(cat "$work/stdout")" = "now a bmp"
+check "a bmp carrier written out as a png" 0 \
+    $RUN "$STEG" encode --carrier "$work/carrier.bmp" --file "$work/secret.bin" --output "$work/from_bmp.png"
+check "decode the converted png" 0 \
+    $RUN "$STEG" decode --carrier "$work/from_bmp.png" --output "$work/from_png.bin"
+expect "converted file is identical" cmp -s "$work/secret.bin" "$work/from_png.bin"
+check "a 16 bit png is refused" 3 $RUN "$STEG" capacity --carrier "$FIXTURES/gray16.png"
+expect "with a hint on converting it" grep -q "only 8 bit pngs are supported" "$work/stderr"
+check "diff refuses a png against a bmp" 3 \
+    $RUN "$STEG" diff --original "$FIXTURES/rgb.png" --encoded "$FIXTURES/normal.bmp"
+
 if [ "$failures" -ne 0 ]; then
     echo "$failures cli checks failed"
     exit 1

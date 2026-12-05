@@ -2,7 +2,7 @@
 
 [![ci](https://github.com/DiyorbekRasulov/stegversity/actions/workflows/ci.yml/badge.svg)](https://github.com/DiyorbekRasulov/stegversity/actions/workflows/ci.yml)
 
-A command line tool, written in C, that hides a file or a message in the low bits of a 24 bit BMP image and gets it back out.
+A command line tool, written in C, that hides a file or a message in the low bits of a 24 bit BMP or 8 bit PNG image and gets it back out.
 
 <p>
 <img src="docs/carrier.png" width="300" alt="the carrier picture">
@@ -17,15 +17,17 @@ make
 build/release/steg encode --carrier carrier.bmp --file notes.pdf --output secret.bmp
 ```
 
-These need a `carrier.bmp` and a file to hide first. `carrier.bmp` can be any 24 bit BMP (the next section shows how to make one) and `notes.pdf` any file that fits. To get it back, run `build/release/steg decode --carrier secret.bmp`. There is also a [version that runs in the browser](https://diyorbekrasulov.github.io/stegversity/), built from the same C code.
+These need a `carrier.bmp` and a file to hide first. `carrier.bmp` can be any 24 bit BMP or 8 bit PNG (the next section shows how to make one) and `notes.pdf` any file that fits. To get it back, run `build/release/steg decode --carrier secret.bmp`. There is also a [version that runs in the browser](https://diyorbekrasulov.github.io/stegversity/), built from the same C code.
 
 ## Using it
 
-It only takes 24 bit uncompressed BMP files. ImageMagick (`sudo apt install imagemagick`) turns any picture into one:
+It takes 24 bit uncompressed BMP and 8 bit PNG (RGB, RGBA, grey or palette). ImageMagick (`sudo apt install imagemagick`) turns any other picture into one:
 
 ```
 convert photo.jpg -alpha off -type TrueColor BMP3:carrier.bmp
 ```
+
+The encoded image comes out in the carrier's format, unless `--output` ends in `.png` or `.bmp`, in which case the carrier is converted first, so `--carrier photo.png --output secret.bmp` works. A palette or grey PNG is written back as RGB, since changing low bits gives it colours its palette does not have. In a PNG with transparency, pixels whose alpha is 0 hold nothing, because editors and browsers often throw away the colour of a pixel nobody can see. Converting to BMP drops the alpha channel. 16 bit PNGs are refused with a hint to convert them, because cutting them to 8 bits would change every pixel.
 
 ```
 build/release/steg capacity --carrier carrier.bmp --file notes.pdf
@@ -33,7 +35,7 @@ build/release/steg encode --carrier carrier.bmp --text "meet at noon" --output n
 build/release/steg decode --carrier note.bmp
 ```
 
-`capacity` prints how many bytes fit once the header and that file's name are in. For the 300 by 200 picture above (`docs/carrier.png`, converted with the line above) that is 22478 bytes of text, or 22469 for a file called `notes.pdf`, since the name is stored too. Only the name's length matters, so the file does not have to exist yet.
+`capacity` prints how many bytes fit once the header and that file's name are in. For the 300 by 200 picture above (`docs/carrier.png`, as a PNG or converted to BMP with the line above) that is 22478 bytes of text, or 22469 for a file called `notes.pdf`, since the name is stored too. Only the name's length matters, so the file does not have to exist yet.
 
 `decode` prints a message to stdout exactly as it was hidden. A hidden file is written under its stored name in the current folder, unless you pass `--output path`.
 
@@ -183,30 +185,30 @@ The fuzzer has not found anything yet. The longest run I did, `make fuzz FUZZ_SE
 On Ubuntu or Debian:
 
 ```
-sudo apt install build-essential pkg-config libcriterion-dev libsodium-dev valgrind
+sudo apt install build-essential pkg-config libcriterion-dev libsodium-dev libpng-dev valgrind
 make
 make test
 make sanitize
 ```
 
-`make test` runs 126 Criterion unit tests (93 in a build without libsodium) and then `tests/cli_test.sh`, which drives the real binary through encode, decode, capacity, diff, detect and encryption and checks every exit code. One unit test checks that reading past the end of an image aborts, so a line saying `Assertion ... failed` in the output is expected.
+`make test` runs 140 Criterion unit tests (106 in a build without libsodium) and then `tests/cli_test.sh`, which drives the real binary through encode, decode, capacity, diff, detect, encryption and PNG and checks every exit code. libpng is required, libsodium is optional. One unit test checks that reading past the end of an image aborts, so a line saying `Assertion ... failed` in the output is expected.
 
-`make sanitize` runs all of that under AddressSanitizer and UndefinedBehaviorSanitizer, and `make memcheck` runs it under Valgrind. `make coverage` prints line coverage, which is 86.59% of the 1708 lines in `src/`. Most of what is missing is error handling for things that are hard to cause in a test, like a failed write or the terminal prompt.
+`make sanitize` runs all of that under AddressSanitizer and UndefinedBehaviorSanitizer, and `make memcheck` runs it under Valgrind. `make coverage` prints line coverage, which is 87.14% of the 1999 lines in `src/`. Most of what is missing is error handling for things that are hard to cause in a test, like a failed write or the terminal prompt.
 
 ```
 sudo apt install clang libclang-rt-18-dev
 make fuzz
 ```
 
-`make fuzz` runs three libFuzzer harnesses, each for 60 seconds or as long as `FUZZ_SECONDS` says. `tests/fuzz_decode.c` feeds random bytes to the parser and the whole decode path, and `tests/fuzz_detect.c` feeds them to the parser and every detector. They are separate because detect reads every pixel several times, and sharing one harness would cut the decode fuzzer's speed to a small fraction of what it gets alone. `tests/fuzz_keyed.c` runs keyed decode on each input with a fixed key pair, then embeds a message into it with the same keys and checks it reads back, so the body path is reached on every image shape the fuzzer finds. It uses fixed keys rather than a password because Argon2id is slow on purpose and would leave the fuzzer a few inputs a second.
+`make fuzz` runs four libFuzzer harnesses, each for 60 seconds or as long as `FUZZ_SECONDS` says. `tests/fuzz_decode.c` feeds random bytes to the parser and the whole decode path, and `tests/fuzz_detect.c` feeds them to the parser and every detector. They are separate because detect reads every pixel several times, and sharing one harness would cut the decode fuzzer's speed to a small fraction of what it gets alone. `tests/fuzz_keyed.c` runs keyed decode on each input with a fixed key pair, then embeds a message into it with the same keys and checks it reads back, so the body path is reached on every image shape the fuzzer finds. It uses fixed keys rather than a password because Argon2id is slow on purpose and would leave the fuzzer a few inputs a second. `tests/fuzz_png.c` starts from the PNG fixtures, since a mutated BMP almost never turns into a PNG, and checks that every PNG the parser accepts writes back out and reads in again with the same pixels.
 
 GitHub Actions runs every one of these on each push and pull request, and builds and tests once more without libsodium, see `.github/workflows/ci.yml`.
 
-The browser version needs [emsdk](https://emscripten.org/docs/getting_started/downloads.html). With it set up, `make wasm` builds the page into `build/web`, and `make wasm-check` checks that the WebAssembly build and the native binary produce byte identical images from the same input, and that the native decoder reads what the browser wrote. CI builds the page with emsdk 7.0.2 and publishes it to GitHub Pages from `main`.
+The browser version needs [emsdk](https://emscripten.org/docs/getting_started/downloads.html). With it set up, `make wasm` builds the page into `build/web`, and `make wasm-check` checks that the WebAssembly build and the native binary produce byte identical BMPs and PNGs with identical pixels from the same input (emscripten's zlib can compress the same rows differently), and that the native decoder reads what the browser wrote. CI builds the page with emsdk 7.0.2 and publishes it to GitHub Pages from `main`.
 
 ## Security and limits
 
-- Every header field, in the BMP and in the payload header, is checked before it is used to size an allocation or index into a buffer. The payload length is checked against what the image can hold before anything is allocated.
+- Every header field, in the BMP and in the payload header, is checked before it is used to size an allocation or index into a buffer. PNG decoding is libpng's, but the image size is capped from the header before any pixels are decoded, and every chunk's length is checked against the file first, because libpng allocates whatever a chunk claims. The payload length is checked against what the image can hold before anything is allocated.
 - The stored filename is never trusted. Without `--output`, decode refuses names like `../evil`, `.` or anything with a slash or a control character, and will not overwrite a file that already exists.
 - LSB embedding is detectable. Plain sequential LSB like this does not hide that a message exists, it only hides it from someone who is not looking. `steg detect` above is the attack, and without `--encrypt` the plaintext header alone gives every image away.
 - The attack and defense in three steps, measured on 300 photos at 50% of capacity ([docs/DETECTION.md](docs/DETECTION.md)):
@@ -217,7 +219,8 @@ The browser version needs [emsdk](https://emscripten.org/docs/getting_started/do
 - `--encrypt` hides what the message says, how long it is, its filename, and that this tool made the image. It does not hide that low bits were replaced. RS finds keyed images at 50% of capacity as reliably as sequential ones, see [docs/DETECTION.md](docs/DETECTION.md). Small payloads are much harder to find.
 - Images encrypted before keyed mode still have a plaintext header with the length and the original filename, for example `notes.pdf`. Encoding them again with the current version fixes that.
 - A weak password can still be guessed. Argon2id makes each guess slow and memory hungry, it does not make a short password safe.
-- Only 24 bit uncompressed BMP is supported.
+- Only 24 bit uncompressed BMP and 8 bit PNG are supported. The browser version still only takes BMP.
+- A PNG comes out with only its pixels. Text, EXIF, colour profile and every other extra chunk are dropped, and libpng adds an sRGB chunk. A photo that used to carry camera metadata and suddenly has none is a clue in itself.
 - Anything that re-saves the image with compression or edits the pixels destroys the hidden data. Converting to JPEG and back will, cropping will, and so will most image editors.
 - The CRC catches accidental damage, not someone deliberately changing the data.
 
@@ -226,7 +229,8 @@ The browser version needs [emsdk](https://emscripten.org/docs/getting_started/do
 ```
 src/main.c      the command line interface, the only file that knows about paths
 src/steg.c      encode, decode and capacity, ties the other pieces together
-src/image.c     BMP parsing and writing, every header check lives here
+src/image.c     BMP parsing and writing with every header check, and converting between formats
+src/pngfile.c   PNG reading and writing through libpng, size caps and the transparent pixel list
 src/format.c    writes and validates the 22 byte payload header
 src/crypto.c    the libsodium calls, key derivation, encryption and wiping keys
 src/keyed.c     keyed mode, the salt, the feistel permutation and the sealed blocks

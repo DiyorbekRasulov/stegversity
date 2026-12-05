@@ -47,18 +47,37 @@ static StegStatus make_blank_copy(const Image *original, Image **out_map)
 
     *map = *original;
 
-    /* the copy above shares the original's buffers, so they are replaced */
-    map->header = malloc(original->header_size);
+    /*
+     * the copy above shares the original's buffers, so they are replaced,
+     * a png map has no alpha so every change shows, even on a pixel the
+     * original keeps transparent
+     */
+    map->header = NULL;
     map->data = calloc(original->data_size, 1);
     map->trailer = NULL;
+    map->alpha = NULL;
+    map->visible = NULL;
+    map->visible_count = 0;
 
-    if (map->header == NULL || map->data == NULL)
+    if (map->data == NULL)
     {
         status = STEG_ERR_MEMORY;
         goto cleanup;
     }
 
-    memcpy(map->header, original->header, original->header_size);
+    // a png keeps no header bytes of its own
+    if (original->header_size > 0)
+    {
+        map->header = malloc(original->header_size);
+
+        if (map->header == NULL)
+        {
+            status = STEG_ERR_MEMORY;
+            goto cleanup;
+        }
+
+        memcpy(map->header, original->header, original->header_size);
+    }
 
     if (original->trailer_size > 0)
     {
@@ -101,13 +120,19 @@ StegStatus steg_diff(const Image *original,
     }
 
     /*
-     * the encoder only ever changes pixel bytes, so a different size or
-     * header means these are not the same picture and comparing them
-     * byte by byte would be meaningless
+     * the encoder only ever changes pixel bytes, so a different format,
+     * size, header or alpha channel means these are not the same picture
+     * and comparing them byte by byte would be meaningless
      */
-    if (original->width != encoded->width || original->height != encoded->height ||
+    size_t pixels = (size_t)original->width * original->height;
+
+    if (original->format != encoded->format ||
+        original->width != encoded->width || original->height != encoded->height ||
         original->header_size != encoded->header_size ||
-        memcmp(original->header, encoded->header, original->header_size) != 0)
+        (original->header_size > 0 &&
+         memcmp(original->header, encoded->header, original->header_size) != 0) ||
+        (original->alpha == NULL) != (encoded->alpha == NULL) ||
+        (original->alpha != NULL && memcmp(original->alpha, encoded->alpha, pixels) != 0))
     {
         return STEG_ERR_FORMAT;
     }
