@@ -239,7 +239,7 @@ Test(steg, crc_mismatch_returns_nothing)
     free(encoded);
 }
 
-Test(steg, encrypted_flag_needs_a_crypto_build)
+Test(steg, encrypted_flag_without_a_password_is_refused)
 {
     size_t size = 0;
     uint8_t *encoded = encode_secret(&size);

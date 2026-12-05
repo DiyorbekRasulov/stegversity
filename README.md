@@ -37,9 +37,20 @@ build/release/steg decode --carrier note.bmp
 
 `decode` prints a message to stdout exactly as it was hidden. A hidden file is written under its stored name in the current folder, unless you pass `--output path`.
 
-The exit code says what went wrong: 1 bad arguments, 2 file error, 3 not a format this tool understands, 4 carrier too small, 5 encrypted, 6 out of memory, 7 the hidden data is damaged.
+The exit code says what went wrong: 1 bad arguments, 2 file error, 3 not a format this tool understands, 4 carrier too small, 5 wrong password, damaged encrypted data or no encryption in this build, 6 out of memory, 7 the hidden data is damaged.
 
-There is no encryption yet. The format already has a flag for it, so `decode` exits with 5 if it meets an encrypted payload, `capacity --encrypt` shows how much room one would have, and `encode --encrypt` is refused rather than quietly storing plaintext.
+## Encryption
+
+```
+build/release/steg encode --carrier carrier.bmp --file notes.pdf --output secret.bmp --encrypt
+build/release/steg decode --carrier secret.bmp
+```
+
+`--encrypt` asks for a password twice with echo turned off, and `decode` asks once when it finds an encrypted payload. For scripts, `--password-stdin` reads the password from the first line of stdin instead. It never comes from a command line argument, because anything in argv shows up in `ps` for every user on the machine and ends up in shell history.
+
+I did not write any of the cryptography. It all comes from libsodium (`src/crypto.c`). The password goes through Argon2id with libsodium's interactive limits and a random 16 byte salt to make a key, and the payload is encrypted with XChaCha20-Poly1305 under a random 24 byte nonce. The 22 byte header and the filename are authenticated too, so changing the payload type or the name breaks decryption just like changing the ciphertext does. A wrong password and damaged data both give exit code 5 with `incorrect password or corrupted data`, since from the inside they look the same.
+
+Encryption costs 56 bytes of room (salt, nonce and tag), which `capacity --encrypt` takes off. It is only built in when `pkg-config` finds libsodium (`sudo apt install libsodium-dev`). Without it `--help` says so on its last line, `encode --encrypt` is refused rather than quietly storing plaintext, and an encrypted image exits with 5. The browser version is built without it.
 
 ## How it works
 
@@ -113,15 +124,15 @@ The fuzzer has not found anything yet. The longest run I did, `make fuzz FUZZ_SE
 On Ubuntu or Debian:
 
 ```
-sudo apt install build-essential pkg-config libcriterion-dev valgrind
+sudo apt install build-essential pkg-config libcriterion-dev libsodium-dev valgrind
 make
 make test
 make sanitize
 ```
 
-`make test` runs 67 Criterion unit tests and then `tests/cli_test.sh`, which drives the real binary through encode, decode, capacity and diff and checks every exit code. One unit test checks that reading past the end of an image aborts, so a line saying `Assertion ... failed` in the output is expected.
+`make test` runs 80 Criterion unit tests (69 in a build without libsodium) and then `tests/cli_test.sh`, which drives the real binary through encode, decode, capacity, diff and encryption and checks every exit code. One unit test checks that reading past the end of an image aborts, so a line saying `Assertion ... failed` in the output is expected.
 
-`make sanitize` runs all of that under AddressSanitizer and UndefinedBehaviorSanitizer, and `make memcheck` runs it under Valgrind. `make coverage` prints line coverage, which is 85.92% of the 838 lines in `src/`.
+`make sanitize` runs all of that under AddressSanitizer and UndefinedBehaviorSanitizer, and `make memcheck` runs it under Valgrind. `make coverage` prints line coverage, which is 84.08% of the 1011 lines in `src/`. Most of what is missing is error handling for things that are hard to cause in a test, like a failed write or the terminal prompt.
 
 ```
 sudo apt install clang libclang-rt-18-dev
@@ -130,7 +141,7 @@ make fuzz
 
 `make fuzz` runs a libFuzzer harness (`tests/fuzz_decode.c`) that feeds random bytes to the parser and the whole decode path, for 60 seconds or as long as `FUZZ_SECONDS` says.
 
-GitHub Actions runs every one of these on each push and pull request, see `.github/workflows/ci.yml`.
+GitHub Actions runs every one of these on each push and pull request, and builds and tests once more without libsodium, see `.github/workflows/ci.yml`.
 
 The browser version needs [emsdk](https://emscripten.org/docs/getting_started/downloads.html). With it set up, `make wasm` builds the page into `build/web`, and `make wasm-check` checks that the WebAssembly build and the native binary produce byte identical images from the same input, and that the native decoder reads what the browser wrote. CI builds the page with emsdk 7.0.2 and publishes it to GitHub Pages from `main`.
 
@@ -139,7 +150,9 @@ The browser version needs [emsdk](https://emscripten.org/docs/getting_started/do
 - Every header field, in the BMP and in the payload header, is checked before it is used to size an allocation or index into a buffer. The payload length is checked against what the image can hold before anything is allocated.
 - The stored filename is never trusted. Without `--output`, decode refuses names like `../evil`, `.` or anything with a slash or a control character, and will not overwrite a file that already exists.
 - LSB embedding is detectable. Plain sequential LSB like this does not hide that a message exists, it only hides it from someone who is not looking. Statistical tests such as chi square can spot it.
-- There is no encryption. Anyone who runs this tool on the image gets the data.
+- Without `--encrypt`, anyone who runs this tool on the image gets the data.
+- Encryption hides what the message says, not that there is one. The changed low bits are still there for a statistical test to find, and the stored length shows roughly how big the message is. The stored filename and the payload type are authenticated but not encrypted, so anyone who reads the header sees the original name, for example `notes.pdf`.
+- A weak password can still be guessed. Argon2id makes each guess slow and memory hungry, it does not make a short password safe.
 - Only 24 bit uncompressed BMP is supported.
 - Anything that re-saves the image with compression or edits the pixels destroys the hidden data. Converting to JPEG and back will, cropping will, and so will most image editors.
 - The CRC catches accidental damage, not someone deliberately changing the data.
@@ -151,6 +164,7 @@ src/main.c      the command line interface, the only file that knows about paths
 src/steg.c      encode, decode and capacity, ties the other pieces together
 src/image.c     BMP parsing and writing, every header check lives here
 src/format.c    writes and validates the 22 byte payload header
+src/crypto.c    the libsodium calls, key derivation, encryption and wiping keys
 src/encode.c    writes bits into the low bit of each pixel byte
 src/decode.c    reads them back
 src/diff.c      compares an original and an encoded image, makes the change map

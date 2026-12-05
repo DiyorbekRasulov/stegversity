@@ -61,13 +61,32 @@ The 12 bytes of text follow straight after, so the whole thing is 34 bytes, or 2
 
 That last check happens before anything is allocated, so a damaged length field cannot ask for gigabytes of memory.
 
-After that the encrypted flag gives exit code 5, because this build has no decryption, and nothing is handed back unless the CRC of the payload matches, which otherwise gives exit code 7.
+Nothing is handed back unless the CRC of the payload matches, which otherwise gives exit code 7. Encrypted payloads go a bit further, see below.
 
 ## What the CRC does not cover
 
 The CRC covers the payload only, not the header. Flipping a header bit is almost always caught anyway, because the field it lands in fails one of the checks above or the length no longer matches the CRC. The one flip that gets through for a text payload is the low bit of the payload type, which turns text (1) into raw (0) and decodes the same bytes. `tests/test_steg.c` flips each of the 176 fixed header bits one at a time and checks exactly this.
 
 A CRC is there to catch accidents, like an image that was edited or re-saved. It does nothing against someone who changes the payload on purpose and recomputes the CRC.
+
+## Encrypted payloads
+
+When bit 0 of the flags is set, the payload bytes are not the data itself but
+
+| size | field |
+|---|---|
+| 16 | salt for Argon2id |
+| 24 | nonce for XChaCha20-Poly1305 |
+| L | ciphertext, the same length as the original data |
+| 16 | Poly1305 tag |
+
+The payload length and the CRC cover all of these stored bytes, so an encrypted payload is always 56 bytes longer than the data inside it. The code is `crypto_seal` and `crypto_open` in `src/crypto.c`, which only call libsodium.
+
+The key is `crypto_pwhash` (Argon2id, interactive limits) of the password and the salt. The associated data is the 22 byte fixed header with its 4 CRC bytes set to zero, followed by the filename. The CRC bytes are zeroed because the CRC is computed over the ciphertext, after encrypting, so the real value does not exist yet when the tag is made. Everything else in the header is covered, so changing the type, length or name makes decoding fail with exit code 5. The one exception is clearing the encrypted flag itself: decode then skips decryption and hands back the salt, nonce and ciphertext as if they were the data, which is useless without the password but is not reported as an error.
+
+Decoding checks the CRC first, because it is cheap and Argon2id is slow on purpose. For an encrypted payload a CRC mismatch is reported the same way as a failed tag, exit code 5 and `incorrect password or corrupted data`, so the output never says whether the password or the data was the problem. A payload with the flag set and fewer than 56 stored bytes is refused the same way.
+
+A build without libsodium refuses an encrypted payload with exit code 5 before reading it.
 
 ## Filenames
 

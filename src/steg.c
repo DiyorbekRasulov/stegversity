@@ -1,6 +1,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "crypto.h"
 #include "decode.h"
 #include "encode.h"
 #include "steg.h"
@@ -38,14 +39,34 @@ size_t steg_capacity(const Image *image, size_t name_length, int encrypted)
     return total - overhead;
 }
 
-StegStatus steg_encode(const uint8_t *carrier,
-                       size_t carrier_size,
-                       const uint8_t *payload,
-                       size_t payload_size,
-                       uint8_t payload_type,
-                       const char *name,
-                       uint8_t **out_image,
-                       size_t *out_image_size)
+/*
+ * the associated data is the fixed header with its crc bytes set to
+ * zero, plus the filename
+ *
+ * the crc field is zeroed because the crc is worked out after
+ * encrypting, so its real value does not exist yet when the tag is
+ * made, every other header byte is covered, so changing the type,
+ * length or name makes decryption fail, clearing the encrypted flag
+ * skips decryption altogether and only hands back ciphertext
+ */
+static void build_ad(const uint8_t *head, size_t head_size, uint8_t *ad)
+{
+    memcpy(ad, head, head_size);
+
+    // bytes 16 to 19 are the crc field
+    memset(&ad[16], 0, 4);
+}
+
+/* password is null for a plain encode */
+static StegStatus encode_payload(const uint8_t *carrier,
+                                 size_t carrier_size,
+                                 const uint8_t *payload,
+                                 size_t payload_size,
+                                 uint8_t payload_type,
+                                 const char *name,
+                                 const char *password,
+                                 uint8_t **out_image,
+                                 size_t *out_image_size)
 {
     if (carrier == NULL || out_image == NULL || out_image_size == NULL)
     {
@@ -72,10 +93,18 @@ StegStatus steg_encode(const uint8_t *carrier,
         return STEG_ERR_USAGE;
     }
 
+    int encrypted = password != NULL;
     StegStatus status = STEG_OK;
     Image *image = NULL;
     uint8_t *blob = NULL;
     size_t blob_size = 0;
+    uint8_t *stored = NULL;
+    uint8_t ad[FORMAT_HEADER_SIZE + FORMAT_MAX_NAME];
+
+    if (encrypted && !crypto_available())
+    {
+        return STEG_ERR_CRYPTO;
+    }
 
     status = bmp_parse(carrier, carrier_size, &image);
 
@@ -94,7 +123,7 @@ StegStatus steg_encode(const uint8_t *carrier,
     size_t needed = (size_t)FORMAT_HEADER_SIZE + name_length;
 
     if (image_usable_bytes(image) / 8 < needed ||
-        payload_size > steg_capacity(image, name_length, 0))
+        payload_size > steg_capacity(image, name_length, encrypted))
     {
         status = STEG_ERR_CAPACITY;
         goto cleanup;
@@ -104,7 +133,7 @@ StegStatus steg_encode(const uint8_t *carrier,
     memset(&header, 0, sizeof(header));
 
     header.version = FORMAT_VERSION;
-    header.flags = 0;
+    header.flags = encrypted ? FORMAT_FLAG_ENCRYPTED : 0;
     header.payload_type = payload_type;
     header.name_length = (uint16_t)name_length;
 
@@ -113,7 +142,49 @@ StegStatus steg_encode(const uint8_t *carrier,
         memcpy(header.name, name, name_length);
     }
 
-    status = format_serialize(&header, payload, payload_size, &blob, &blob_size);
+    if (encrypted)
+    {
+        /* capacity already held payload_size this far below the image size */
+        size_t stored_size = payload_size + STEG_CRYPTO_OVERHEAD;
+
+        stored = calloc(stored_size, 1);
+
+        if (stored == NULL)
+        {
+            status = STEG_ERR_MEMORY;
+            goto cleanup;
+        }
+
+        /*
+         * serialized once with the stored bytes still zero, only to get
+         * the header with the right length in it for the associated data
+         */
+        status = format_serialize(&header, stored, stored_size, &blob, &blob_size);
+
+        if (status != STEG_OK)
+        {
+            goto cleanup;
+        }
+
+        build_ad(blob, FORMAT_HEADER_SIZE + name_length, ad);
+        free(blob);
+        blob = NULL;
+
+        status = crypto_seal(password, ad, FORMAT_HEADER_SIZE + name_length,
+                             payload, payload_size, stored);
+
+        if (status != STEG_OK)
+        {
+            goto cleanup;
+        }
+
+        // the length and crc now cover salt, nonce, ciphertext and tag
+        status = format_serialize(&header, stored, stored_size, &blob, &blob_size);
+    }
+    else
+    {
+        status = format_serialize(&header, payload, payload_size, &blob, &blob_size);
+    }
 
     if (status != STEG_OK)
     {
@@ -130,13 +201,50 @@ StegStatus steg_encode(const uint8_t *carrier,
     status = bmp_serialize(image, out_image, out_image_size);
 
 cleanup:
+    free(stored);
     free(blob);
     free_image(image);
 
     return status;
 }
 
-StegStatus steg_decode(const uint8_t *carrier, size_t carrier_size, StegPayload *out)
+StegStatus steg_encode(const uint8_t *carrier,
+                       size_t carrier_size,
+                       const uint8_t *payload,
+                       size_t payload_size,
+                       uint8_t payload_type,
+                       const char *name,
+                       uint8_t **out_image,
+                       size_t *out_image_size)
+{
+    return encode_payload(carrier, carrier_size, payload, payload_size, payload_type,
+                          name, NULL, out_image, out_image_size);
+}
+
+StegStatus steg_encode_encrypted(const uint8_t *carrier,
+                                 size_t carrier_size,
+                                 const uint8_t *payload,
+                                 size_t payload_size,
+                                 uint8_t payload_type,
+                                 const char *name,
+                                 const char *password,
+                                 uint8_t **out_image,
+                                 size_t *out_image_size)
+{
+    if (password == NULL)
+    {
+        return STEG_ERR_USAGE;
+    }
+
+    return encode_payload(carrier, carrier_size, payload, payload_size, payload_type,
+                          name, password, out_image, out_image_size);
+}
+
+/* password is null when the caller has none, an encrypted payload is then refused */
+static StegStatus decode_payload(const uint8_t *carrier,
+                                 size_t carrier_size,
+                                 const char *password,
+                                 StegPayload *out)
 {
     if (carrier == NULL || out == NULL)
     {
@@ -148,6 +256,7 @@ StegStatus steg_decode(const uint8_t *carrier, size_t carrier_size, StegPayload 
     StegStatus status = STEG_OK;
     Image *image = NULL;
     uint8_t *data = NULL;
+    uint8_t *plain = NULL;
 
     status = bmp_parse(carrier, carrier_size, &image);
 
@@ -183,8 +292,10 @@ StegStatus steg_decode(const uint8_t *carrier, size_t carrier_size, StegPayload 
         goto cleanup;
     }
 
-    // no decryption in this build yet
-    if ((header.flags & FORMAT_FLAG_ENCRYPTED) != 0)
+    int encrypted = (header.flags & FORMAT_FLAG_ENCRYPTED) != 0;
+
+    // no point reading on without a key, or without the code to use one
+    if (encrypted && (password == NULL || !crypto_available()))
     {
         status = STEG_ERR_CRYPTO;
         goto cleanup;
@@ -221,11 +332,54 @@ StegStatus steg_decode(const uint8_t *carrier, size_t carrier_size, StegPayload 
         goto cleanup;
     }
 
-    /* nothing is handed back until the crc says it is what went in */
+    /*
+     * nothing is handed back until the crc says it is what went in
+     *
+     * for an encrypted payload it is a cheap check before the slow key
+     * derivation, and a mismatch is reported the same as a wrong
+     * password so the two cannot be told apart
+     */
     if (crc32_compute(data, size) != header.crc)
     {
-        status = STEG_ERR_CORRUPT;
+        status = encrypted ? STEG_ERR_CRYPTO : STEG_ERR_CORRUPT;
         goto cleanup;
+    }
+
+    if (encrypted)
+    {
+        if (size < STEG_CRYPTO_OVERHEAD)
+        {
+            status = STEG_ERR_CRYPTO;
+            goto cleanup;
+        }
+
+        uint8_t ad[FORMAT_HEADER_SIZE + FORMAT_MAX_NAME];
+
+        build_ad(fixed, FORMAT_HEADER_SIZE, ad);
+        memcpy(&ad[FORMAT_HEADER_SIZE], out->name, header.name_length);
+
+        /* one extra byte again so an empty message still gets a real pointer */
+        plain = malloc(size - STEG_CRYPTO_OVERHEAD + 1);
+
+        if (plain == NULL)
+        {
+            status = STEG_ERR_MEMORY;
+            goto cleanup;
+        }
+
+        status = crypto_open(password, ad, FORMAT_HEADER_SIZE + header.name_length,
+                             data, size, plain);
+
+        if (status != STEG_OK)
+        {
+            goto cleanup;
+        }
+
+        // swap so the plaintext is what gets handed back
+        free(data);
+        data = plain;
+        plain = NULL;
+        size -= STEG_CRYPTO_OVERHEAD;
     }
 
     out->payload_type = header.payload_type;
@@ -237,6 +391,7 @@ StegStatus steg_decode(const uint8_t *carrier, size_t carrier_size, StegPayload 
     data = NULL;
 
 cleanup:
+    free(plain);
     free(data);
     free_image(image);
 
@@ -246,6 +401,24 @@ cleanup:
     }
 
     return status;
+}
+
+StegStatus steg_decode(const uint8_t *carrier, size_t carrier_size, StegPayload *out)
+{
+    return decode_payload(carrier, carrier_size, NULL, out);
+}
+
+StegStatus steg_decode_encrypted(const uint8_t *carrier,
+                                 size_t carrier_size,
+                                 const char *password,
+                                 StegPayload *out)
+{
+    if (password == NULL)
+    {
+        return STEG_ERR_USAGE;
+    }
+
+    return decode_payload(carrier, carrier_size, password, out);
 }
 
 void steg_free_payload(StegPayload *payload)

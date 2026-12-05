@@ -39,6 +39,26 @@ check() {
     fi
 }
 
+# check_input name expected_exit_code input command and arguments
+# the same as check, with input sent to the command as one line of stdin
+check_input() {
+    name="$1"
+    expected="$2"
+    input="$3"
+    shift 3
+
+    printf '%s\n' "$input" | "$@" > "$work/stdout" 2> "$work/stderr"
+    actual=$?
+
+    if [ "$actual" -eq "$expected" ]; then
+        echo "ok    $name"
+    else
+        echo "FAIL  $name, expected exit $expected and got $actual"
+        sed 's/^/      /' "$work/stderr"
+        failures=$((failures + 1))
+    fi
+}
+
 # expect name command, passes when the command succeeds
 expect() {
     name="$1"
@@ -120,9 +140,6 @@ check "no carrier" 1 $RUN "$STEG" decode
 check "text and file together" 1 \
     $RUN "$STEG" encode --carrier "$work/carrier.bmp" --text a --file "$work/secret.bin" --output "$work/x.bmp"
 check "encode with no output" 1 $RUN "$STEG" encode --carrier "$work/carrier.bmp" --text a
-check "encode refuses --encrypt instead of hiding plaintext" 1 \
-    $RUN "$STEG" encode --carrier "$work/carrier.bmp" --text a --output "$work/enc.bmp" --encrypt
-expect "nothing written for --encrypt" test ! -e "$work/enc.bmp"
 check "help" 0 $RUN "$STEG" --help
 
 # flips one carrier byte in place, flip_byte file offset mask
@@ -144,8 +161,58 @@ expect "and prints nothing" test ! -s "$work/stdout"
 
 # the encrypted flag is the lowest bit of header byte 5, hidden bit 5 * 8 + 7
 flip_byte "$work/locked.bmp" $((54 + 5 * 8 + 7)) 1
-check "an encrypted payload exits 5" 5 $RUN "$STEG" decode --carrier "$work/locked.bmp"
-expect "with the libsodium message" grep -q "rebuild with libsodium" "$work/stderr"
+
+# the build with libsodium and the build without it behave differently
+# here, --help says which one this is
+if "$STEG" --help | grep -q "this build has encryption"; then
+    check_input "encrypted file round trip" 0 "hunter2" \
+        $RUN "$STEG" encode --carrier "$work/carrier.bmp" --file "$work/secret.bin" \
+        --output "$work/sealed.bmp" --encrypt --password-stdin
+    check_input "decrypt with the right password" 0 "hunter2" \
+        $RUN "$STEG" decode --carrier "$work/sealed.bmp" --output "$work/opened.bin" --password-stdin
+    expect "decrypted file is identical" cmp -s "$work/secret.bin" "$work/opened.bin"
+
+    check_input "encrypted text" 0 "two words" \
+        $RUN "$STEG" encode --carrier "$work/carrier.bmp" --text "meet at noon" \
+        --output "$work/sealed_text.bmp" --encrypt --password-stdin
+    check_input "decrypt the text" 0 "two words" \
+        $RUN "$STEG" decode --carrier "$work/sealed_text.bmp" --password-stdin
+    expect "text comes back exactly" test "$(cat "$work/stdout")" = "meet at noon"
+
+    check_input "wrong password exits 5" 5 "hunter3" \
+        $RUN "$STEG" decode --carrier "$work/sealed.bmp" --output "$work/nope.bin" --password-stdin
+    expect "with the password message" grep -q "incorrect password or corrupted data" "$work/stderr"
+    expect "and writes nothing" test ! -e "$work/nope.bin"
+
+    # the first stored byte after the 22 byte header and 10 byte name
+    cp "$work/sealed.bmp" "$work/tampered.bmp"
+    flip_byte "$work/tampered.bmp" $((54 + (22 + 10) * 8 + 3)) 1
+    check_input "a changed salt byte exits 5" 5 "hunter2" \
+        $RUN "$STEG" decode --carrier "$work/tampered.bmp" --output "$work/nope.bin" --password-stdin
+
+    check "no terminal and no --password-stdin" 1 \
+        $RUN "$STEG" decode --carrier "$work/sealed.bmp" --output "$work/nope.bin"
+    check_input "an empty password is refused" 1 "" \
+        $RUN "$STEG" encode --carrier "$work/carrier.bmp" --text a --output "$work/enc.bmp" \
+        --encrypt --password-stdin
+    expect "nothing written for an empty password" test ! -e "$work/enc.bmp"
+    check_input "--password-stdin needs --encrypt" 1 "hunter2" \
+        $RUN "$STEG" encode --carrier "$work/carrier.bmp" --text a --output "$work/enc.bmp" \
+        --password-stdin
+    check_input "a plain file still decodes with --password-stdin" 0 "hunter2" \
+        $RUN "$STEG" decode --carrier "$work/encoded.bmp" --output "$work/plain_again.bin" \
+        --password-stdin
+
+    # the flag says encrypted but 14 bytes cannot hold salt, nonce and tag
+    check_input "an encrypted flag on a plain payload exits 5" 5 "hunter2" \
+        $RUN "$STEG" decode --carrier "$work/locked.bmp" --password-stdin
+else
+    check "encode refuses --encrypt instead of hiding plaintext" 1 \
+        $RUN "$STEG" encode --carrier "$work/carrier.bmp" --text a --output "$work/enc.bmp" --encrypt
+    expect "nothing written for --encrypt" test ! -e "$work/enc.bmp"
+    check "an encrypted payload exits 5" 5 $RUN "$STEG" decode --carrier "$work/locked.bmp"
+    expect "with the libsodium message" grep -q "rebuild with libsodium" "$work/stderr"
+fi
 
 # diff between the carrier and its encoded copy, the map has to be a bmp
 # of the same size, and an unrelated image is refused

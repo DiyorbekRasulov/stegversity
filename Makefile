@@ -43,6 +43,17 @@ endif
 CFLAGS = $(WARNINGS) $(MODE_FLAGS)
 LDFLAGS = $(MODE_FLAGS)
 
+# encryption is only built in when pkg-config can find libsodium, make
+# NO_SODIUM=1 builds without it even when it is there, which is how ci
+# checks the build that has no encryption still works, run make clean
+# when switching between the two since the objects share a folder
+ifeq ($(NO_SODIUM),)
+ifeq ($(shell pkg-config --exists libsodium 2>/dev/null && echo yes),yes)
+CPPFLAGS += -DHAVE_SODIUM $(shell pkg-config --cflags libsodium)
+LIBS = $(shell pkg-config --libs libsodium)
+endif
+endif
+
 # each mode gets its own folder so a sanitizer object never ends up
 # linked into a release binary
 OUT = build/$(BUILD_MODE)
@@ -179,13 +190,13 @@ check-criterion:
 	    exit 1; }
 
 $(BIN): $(OBJS)
-	$(CC) $(LDFLAGS) -o $@ $^
+	$(CC) $(LDFLAGS) -o $@ $^ $(LIBS)
 
 $(TEST_BIN): $(LIB_OBJS) $(TEST_OBJS) | check-criterion
-	$(CC) $(LDFLAGS) -o $@ $(LIB_OBJS) $(TEST_OBJS) $(CRITERION_LIBS)
+	$(CC) $(LDFLAGS) -o $@ $(LIB_OBJS) $(TEST_OBJS) $(CRITERION_LIBS) $(LIBS)
 
 $(TOOL): $(TOOL_OBJS) $(LIB_OBJS)
-	$(CC) $(LDFLAGS) -o $@ $^
+	$(CC) $(LDFLAGS) -o $@ $^ $(LIBS)
 
 $(OUT)/%.o: src/%.c
 	@mkdir -p $(dir $@)

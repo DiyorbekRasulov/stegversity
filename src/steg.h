@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "crypto.h"
 #include "format.h"
 #include "image.h"
 #include "status.h"
@@ -22,8 +23,8 @@
  * bytes they already have
  */
 
-// salt, nonce and tag that encryption will add in front of the payload
-#define STEG_CRYPTO_OVERHEAD (16 + 24 + 16)
+// salt, nonce and tag that encryption adds to the payload
+#define STEG_CRYPTO_OVERHEAD CRYPTO_OVERHEAD
 
 // what comes back out of a decode
 typedef struct
@@ -65,11 +66,40 @@ StegStatus steg_encode(const uint8_t *carrier,
                        size_t *out_image_size);
 
 /*
+ * the same as steg_encode but the payload is encrypted with password
+ * first, which costs STEG_CRYPTO_OVERHEAD bytes of capacity
+ *
+ * returns STEG_ERR_CRYPTO on a build without libsodium
+ */
+StegStatus steg_encode_encrypted(const uint8_t *carrier,
+                                 size_t carrier_size,
+                                 const uint8_t *payload,
+                                 size_t payload_size,
+                                 uint8_t payload_type,
+                                 const char *name,
+                                 const char *password,
+                                 uint8_t **out_image,
+                                 size_t *out_image_size);
+
+/*
  * pulls the hidden payload back out of a bmp
  *
- * nothing comes back unless the crc matches
+ * nothing comes back unless the crc matches, and an encrypted payload
+ * gives STEG_ERR_CRYPTO, use steg_decode_encrypted for those
  */
 StegStatus steg_decode(const uint8_t *carrier, size_t carrier_size, StegPayload *out);
+
+/*
+ * the same as steg_decode but an encrypted payload is decrypted with
+ * password, a payload that was never encrypted decodes as normal
+ *
+ * a wrong password, a changed ciphertext byte and a changed header
+ * byte all give STEG_ERR_CRYPTO
+ */
+StegStatus steg_decode_encrypted(const uint8_t *carrier,
+                                 size_t carrier_size,
+                                 const char *password,
+                                 StegPayload *out);
 
 // frees what steg_decode allocated
 void steg_free_payload(StegPayload *payload);

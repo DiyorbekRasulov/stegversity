@@ -2,7 +2,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <termios.h>
+#include <unistd.h>
 
+#include "crypto.h"
 #include "diff.h"
 #include "fileio.h"
 #include "status.h"
@@ -24,7 +27,8 @@ static void print_usage(FILE *out)
     fprintf(out,
             "usage:\n"
             "  steg encode   --carrier image.bmp (--text message | --file secret) --output out.bmp\n"
-            "  steg decode   --carrier image.bmp [--output path]\n"
+            "                [--encrypt [--password-stdin]]\n"
+            "  steg decode   --carrier image.bmp [--output path] [--password-stdin]\n"
             "  steg capacity --carrier image.bmp [--file secret] [--encrypt]\n"
             "  steg diff     --original image.bmp --encoded out.bmp [--map change.bmp]\n"
             "  steg --help\n"
@@ -32,17 +36,22 @@ static void print_usage(FILE *out)
             "examples:\n"
             "  steg encode --carrier cat.bmp --file notes.pdf --output cat_secret.bmp\n"
             "  steg decode --carrier cat_secret.bmp\n"
+            "  steg encode --carrier cat.bmp --text \"meet at noon\" --output note.bmp --encrypt\n"
             "  steg capacity --carrier cat.bmp --file notes.pdf\n"
             "  steg diff --original cat.bmp --encoded cat_secret.bmp --map change.bmp\n"
             "\n"
             "decode prints a hidden message to stdout, and saves a hidden file\n"
             "under its stored name in the current folder unless --output is given\n"
             "\n"
-            "this build has no encryption, capacity --encrypt only shows how much\n"
-            "room a future encrypted payload would have\n"
+            "--encrypt asks for a password with echo turned off, --password-stdin\n"
+            "reads it from the first line of stdin instead, for scripts\n"
             "\n"
             "exit codes: 0 ok, 1 bad arguments, 2 file error, 3 not a supported\n"
-            "format, 4 carrier too small, 5 encrypted, 6 out of memory, 7 damaged\n");
+            "format, 4 carrier too small, 5 encryption problem, 6 out of memory,\n"
+            "7 damaged\n"
+            "\n"
+            "%s\n", crypto_available() ? "this build has encryption"
+                                        : "this build has no encryption, install libsodium and rebuild");
 }
 
 /* prints one error line and hands the status back so callers can return it */
@@ -73,6 +82,7 @@ typedef struct
     const char *file;
     const char *output;
     int encrypt;
+    int password_stdin;
 
     // only used by diff
     const char *original;
@@ -99,6 +109,7 @@ static int parse_options(int argc, char *argv[], Options *options)
         { "original", required_argument, NULL, 'O' },
         { "encoded", required_argument, NULL, 'E' },
         { "map", required_argument, NULL, 'M' },
+        { "password-stdin", no_argument, NULL, 'P' },
         { NULL, 0, NULL, 0 }
     };
 
@@ -142,6 +153,10 @@ static int parse_options(int argc, char *argv[], Options *options)
                 options->map = optarg;
                 break;
 
+            case 'P':
+                options->password_stdin = 1;
+                break;
+
             case 'h':
                 print_usage(stdout);
                 exit(STEG_OK);
@@ -159,6 +174,118 @@ static int parse_options(int argc, char *argv[], Options *options)
     }
 
     return 1;
+}
+
+// long enough for any passphrase a person would type
+#define PASSWORD_MAX 1024
+
+/* reads one line into out without the newline, refusing empty or too long */
+static int read_line(FILE *in, char *out, size_t size)
+{
+    if (fgets(out, (int)size, in) == NULL)
+    {
+        return 0;
+    }
+
+    size_t length = strlen(out);
+
+    // no newline and not at the end means the line did not fit
+    if (length > 0 && out[length - 1] != '\n' && !feof(in))
+    {
+        return 0;
+    }
+
+    while (length > 0 && (out[length - 1] == '\n' || out[length - 1] == '\r'))
+    {
+        out[--length] = '\0';
+    }
+
+    return length > 0;
+}
+
+/*
+ * the password never comes from argv, anything on the command line
+ * shows up for every user in ps and ends up in shell history
+ *
+ * on a terminal echo is switched off while it is typed, a script
+ * passes --password-stdin and sends it on the first line instead
+ */
+static StegStatus read_password(int from_stdin, const char *prompt, char *out, size_t size)
+{
+    if (from_stdin)
+    {
+        if (!read_line(stdin, out, size))
+        {
+            fprintf(stderr, "steg: the first line of stdin has to be a password of 1 to %d characters\n",
+                    PASSWORD_MAX - 2);
+            return STEG_ERR_USAGE;
+        }
+
+        return STEG_OK;
+    }
+
+    if (!isatty(STDIN_FILENO))
+    {
+        fprintf(stderr, "steg: no terminal to ask for a password, use --password-stdin\n");
+        return STEG_ERR_USAGE;
+    }
+
+    struct termios normal;
+
+    if (tcgetattr(STDIN_FILENO, &normal) != 0)
+    {
+        return STEG_ERR_IO;
+    }
+
+    struct termios quiet = normal;
+    quiet.c_lflag &= ~(tcflag_t)ECHO;
+
+    fprintf(stderr, "%s", prompt);
+    fflush(stderr);
+
+    if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &quiet) != 0)
+    {
+        return STEG_ERR_IO;
+    }
+
+    int ok = read_line(stdin, out, size);
+
+    // echo goes back on whatever happened, or the terminal stays silent
+    tcsetattr(STDIN_FILENO, TCSAFLUSH, &normal);
+    fputc('\n', stderr);
+
+    if (!ok)
+    {
+        fprintf(stderr, "steg: no password entered\n");
+        return STEG_ERR_USAGE;
+    }
+
+    return STEG_OK;
+}
+
+/* asks twice on a terminal, a typo here would lock the data away for good */
+static StegStatus read_new_password(int from_stdin, char *out, size_t size)
+{
+    StegStatus status = read_password(from_stdin, "password: ", out, size);
+
+    if (status != STEG_OK || from_stdin)
+    {
+        return status;
+    }
+
+    char again[PASSWORD_MAX];
+
+    status = read_password(0, "same password again: ", again, sizeof(again));
+
+    if (status == STEG_OK && strcmp(out, again) != 0)
+    {
+        fprintf(stderr, "steg: the passwords do not match\n");
+        status = STEG_ERR_USAGE;
+    }
+
+    crypto_wipe(again, sizeof(again));
+
+    return status;
 }
 
 static int run_encode(const Options *options)
@@ -179,9 +306,15 @@ static int run_encode(const Options *options)
      * refused outright, quietly hiding plaintext for someone who asked
      * for encryption would be worse than an error
      */
-    if (options->encrypt)
+    if (options->encrypt && !crypto_available())
     {
-        fprintf(stderr, "steg: this build cannot encrypt, --encrypt only works with capacity\n");
+        fprintf(stderr, "steg: this build cannot encrypt, install libsodium and rebuild\n");
+        return STEG_ERR_USAGE;
+    }
+
+    if (options->password_stdin && !options->encrypt)
+    {
+        fprintf(stderr, "steg: --password-stdin only goes with --encrypt\n");
         return STEG_ERR_USAGE;
     }
 
@@ -192,6 +325,10 @@ static int run_encode(const Options *options)
     uint8_t *result = NULL;
     size_t result_size = 0;
     int code = STEG_OK;
+    char password[PASSWORD_MAX];
+
+    // zeroed so cleanup can always wipe it, even if it was never read
+    memset(password, 0, sizeof(password));
 
     StegStatus status = read_file(options->carrier, &carrier, &carrier_size);
 
@@ -236,8 +373,24 @@ static int run_encode(const Options *options)
         }
     }
 
-    status = steg_encode(carrier, carrier_size, payload, payload_size, payload_type, name,
-                         &result, &result_size);
+    if (options->encrypt)
+    {
+        status = read_new_password(options->password_stdin, password, sizeof(password));
+
+        if (status != STEG_OK)
+        {
+            code = (int)status;
+            goto cleanup;
+        }
+
+        status = steg_encode_encrypted(carrier, carrier_size, payload, payload_size,
+                                       payload_type, name, password, &result, &result_size);
+    }
+    else
+    {
+        status = steg_encode(carrier, carrier_size, payload, payload_size, payload_type, name,
+                             &result, &result_size);
+    }
 
     if (status != STEG_OK)
     {
@@ -259,9 +412,11 @@ static int run_encode(const Options *options)
         goto cleanup;
     }
 
-    fprintf(stderr, "hid %zu bytes in %s\n", payload_size, options->output);
+    fprintf(stderr, "hid %zu bytes in %s%s\n", payload_size, options->output,
+            options->encrypt ? ", encrypted" : "");
 
 cleanup:
+    crypto_wipe(password, sizeof(password));
     free(result);
     free(secret);
     free(carrier);
@@ -273,7 +428,7 @@ static int run_decode(const Options *options)
 {
     if (options->text != NULL || options->file != NULL || options->encrypt)
     {
-        fprintf(stderr, "steg: decode only takes --carrier and --output\n");
+        fprintf(stderr, "steg: decode only takes --carrier, --output and --password-stdin\n");
         return STEG_ERR_USAGE;
     }
 
@@ -281,8 +436,10 @@ static int run_decode(const Options *options)
     size_t carrier_size = 0;
     StegPayload payload;
     int code = STEG_OK;
+    char password[PASSWORD_MAX];
 
     memset(&payload, 0, sizeof(payload));
+    memset(password, 0, sizeof(password));
 
     StegStatus status = read_file(options->carrier, &carrier, &carrier_size);
 
@@ -292,11 +449,51 @@ static int run_decode(const Options *options)
         goto cleanup;
     }
 
-    status = steg_decode(carrier, carrier_size, &payload);
+    /*
+     * without --password-stdin it tries a plain decode first, and only
+     * asks for a password once it knows the payload is encrypted
+     */
+    if (options->password_stdin)
+    {
+        status = read_password(1, "", password, sizeof(password));
+
+        if (status != STEG_OK)
+        {
+            code = (int)status;
+            goto cleanup;
+        }
+
+        status = steg_decode_encrypted(carrier, carrier_size, password, &payload);
+    }
+    else
+    {
+        status = steg_decode(carrier, carrier_size, &payload);
+
+        if (status == STEG_ERR_CRYPTO && crypto_available())
+        {
+            status = read_password(0, "password: ", password, sizeof(password));
+
+            if (status != STEG_OK)
+            {
+                code = (int)status;
+                goto cleanup;
+            }
+
+            status = steg_decode_encrypted(carrier, carrier_size, password, &payload);
+        }
+    }
 
     if (status == STEG_ERR_CRYPTO)
     {
-        fprintf(stderr, "steg: this file is encrypted, rebuild with libsodium to decode it\n");
+        if (crypto_available())
+        {
+            fprintf(stderr, "steg: incorrect password or corrupted data\n");
+        }
+        else
+        {
+            fprintf(stderr, "steg: this file is encrypted, rebuild with libsodium to decode it\n");
+        }
+
         code = (int)status;
         goto cleanup;
     }
@@ -364,6 +561,7 @@ static int run_decode(const Options *options)
     fprintf(stderr, "wrote %zu bytes to %s\n", payload.size, payload.name);
 
 cleanup:
+    crypto_wipe(password, sizeof(password));
     steg_free_payload(&payload);
     free(carrier);
 
@@ -372,7 +570,7 @@ cleanup:
 
 static int run_capacity(const Options *options)
 {
-    if (options->text != NULL || options->output != NULL)
+    if (options->text != NULL || options->output != NULL || options->password_stdin)
     {
         fprintf(stderr, "steg: capacity only takes --carrier, --file and --encrypt\n");
         return STEG_ERR_USAGE;
@@ -430,7 +628,7 @@ static int run_diff(const Options *options)
     }
 
     if (options->carrier != NULL || options->text != NULL || options->file != NULL ||
-        options->output != NULL || options->encrypt)
+        options->output != NULL || options->encrypt || options->password_stdin)
     {
         fprintf(stderr, "steg: diff only takes --original, --encoded and --map\n");
         return STEG_ERR_USAGE;

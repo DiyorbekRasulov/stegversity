@@ -22,7 +22,7 @@ jobs:
       - name: install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libcriterion-dev valgrind clang libclang-rt-18-dev
+          sudo apt-get install -y build-essential pkg-config libcriterion-dev libsodium-dev valgrind clang libclang-rt-18-dev
 
       # newer kernels randomise memory layout with more bits than asan
       # expects, and it can crash before main without this
@@ -45,6 +45,13 @@ jobs:
 
       - name: fuzz for 60 seconds
         run: make fuzz FUZZ_SECONDS=60
+
+      # someone without libsodium still has to get a working tool that
+      # refuses to encrypt, so that build gets tested too
+      - name: tests without libsodium
+        run: |
+          make clean
+          make test NO_SODIUM=1
 
       # a crash the fuzzer finds here can only be replayed with the input
       # that caused it, so that file gets kept
