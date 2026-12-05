@@ -1,5 +1,7 @@
 # stegversity
 
+[![ci](https://github.com/DiyorbekRasulov/stegversity/actions/workflows/ci.yml/badge.svg)](https://github.com/DiyorbekRasulov/stegversity/actions/workflows/ci.yml)
+
 A steganography tool in C that hides a file or a message in the low bits of a 24 bit BMP image.
 
 ## Build and test
@@ -12,7 +14,7 @@ make
 make test
 ```
 
-`make test` runs the unit tests and then `tests/cli_test.sh`, which drives the real binary. `make sanitize` runs everything with AddressSanitizer and UndefinedBehaviorSanitizer, `make memcheck` runs it under Valgrind, and `make coverage` prints line coverage. `make fuzz` runs a libFuzzer harness against the parser and decoder for 60 seconds, or as long as `FUZZ_SECONDS` says. It needs clang (`sudo apt install clang libclang-rt-18-dev`).
+`make test` runs the unit tests and then `tests/cli_test.sh`, which drives the real binary. GitHub Actions runs the build, `make test`, `make sanitize`, `make memcheck` and a 60 second `make fuzz` on every push and pull request, see `.github/workflows/ci.yml`. `make sanitize` runs everything with AddressSanitizer and UndefinedBehaviorSanitizer, `make memcheck` runs it under Valgrind, and `make coverage` prints line coverage. `make fuzz` runs a libFuzzer harness against the parser and decoder for 60 seconds, or as long as `FUZZ_SECONDS` says. It needs clang (`sudo apt install clang libclang-rt-18-dev`).
 
 One unit test checks that reading past the end of an image aborts, so a line saying `Assertion ... failed` in the test output is expected.
 

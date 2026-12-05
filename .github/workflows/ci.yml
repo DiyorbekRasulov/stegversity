@@ -1,0 +1,57 @@
+# builds and tests every push and pull request
+#
+# each step is one make target, so anything that fails here can be
+# run the same way locally
+
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+
+    # a hang should fail in half an hour, not sit for the default six
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libcriterion-dev valgrind clang libclang-rt-18-dev
+
+      # newer kernels randomise memory layout with more bits than asan
+      # expects, and it can crash before main without this
+      - name: let asan map its shadow memory
+        run: sudo sysctl vm.mmap_rnd_bits=28
+
+      # the makefile always passes -Werror, so any warning fails here
+      - name: build
+        run: make
+
+      - name: unit and cli tests
+        run: make test
+
+      - name: tests under asan and ubsan
+        run: make sanitize
+
+      # memcheck runs the unit tests and then the cli round trips under valgrind
+      - name: tests under valgrind
+        run: make memcheck
+
+      - name: fuzz for 60 seconds
+        run: make fuzz FUZZ_SECONDS=60
+
+      # a crash the fuzzer finds here can only be replayed with the input
+      # that caused it, so that file gets kept
+      - name: keep any fuzzer crash input
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crashes
+          path: build/fuzz/crash-*
+          if-no-files-found: ignore
