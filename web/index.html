@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>stegversity</title>
+<link rel="icon" href="data:,">
+<style>
+    body { font-family: sans-serif; max-width: 960px; margin: 2em auto; padding: 0 1em; color: #222; }
+    fieldset { margin: 1em 0; border: 1px solid #bbb; }
+    textarea { width: 100%; height: 5em; }
+    .panels { display: flex; gap: 1em; }
+    figure { flex: 1; margin: 0; }
+    figure img { width: 100%; aspect-ratio: 4 / 3; object-fit: contain; image-rendering: pixelated; background: #eee; border: 1px solid #bbb; }
+    figcaption { font-size: 0.9em; margin-top: 0.3em; }
+    pre { background: #f4f4f4; padding: 0.6em; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>stegversity</h1>
+<p>
+    Hides text or a file in the low bits of a 24 bit BMP. This page runs the same C code as the
+    command line tool, compiled to WebAssembly, so nothing you load here leaves your browser.
+    Source and docs are on <a href="https://github.com/DiyorbekRasulov/stegversity">GitHub</a>.
+</p>
+
+<fieldset>
+    <legend>Carrier</legend>
+    <input type="file" id="carrier" accept=".bmp,image/bmp">
+    <button type="button" id="sample">use a sample picture</button>
+    <p id="capacity"></p>
+</fieldset>
+
+<fieldset>
+    <legend>Hide</legend>
+    <label><input type="radio" name="kind" id="kind-text" checked> text</label>
+    <label><input type="radio" name="kind" id="kind-file"> file</label>
+    <p><textarea id="secret-text" placeholder="message to hide"></textarea></p>
+    <p><input type="file" id="secret-file"></p>
+    <button type="button" id="encode" disabled>encode</button>
+    <a id="download" download="secret.bmp" hidden>download the encoded bmp</a>
+</fieldset>
+
+<fieldset>
+    <legend>Reveal</legend>
+    <p>Decodes the encoded image above, or the carrier if nothing has been encoded yet, so you can load a BMP made by the command line tool here too.</p>
+    <button type="button" id="decode" disabled>decode</button>
+    <pre id="decoded"></pre>
+    <a id="decoded-file" hidden></a>
+</fieldset>
+
+<p id="message"></p>
+
+<div class="panels">
+    <figure><img id="original" alt="original"><figcaption>original</figcaption></figure>
+    <figure><img id="encoded" alt="encoded"><figcaption>encoded</figcaption></figure>
+    <figure><img id="map" alt="change map"><figcaption>change map, black means unchanged</figcaption></figure>
+</div>
+
+<pre id="stats"></pre>
+
+<script src="steg.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

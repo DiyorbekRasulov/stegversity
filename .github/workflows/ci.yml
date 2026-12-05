@@ -55,3 +55,61 @@ jobs:
           name: fuzz-crashes
           path: build/fuzz/crash-*
           if-no-files-found: ignore
+
+  # the web page is the same c code built with emscripten, the version is
+  # pinned so a new emscripten release cannot change the page by itself
+  web:
+    runs-on: ubuntu-24.04
+    needs: build-and-test
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # make_bmp, which the wasm check uses, is built from the test helpers
+      - name: install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libcriterion-dev
+
+      - name: install emsdk 7.0.2
+        run: |
+          git clone --depth 1 --branch 7.0.2 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 7.0.2
+          "$RUNNER_TEMP/emsdk/emsdk" activate 7.0.2
+
+      # wasm-check fails unless the wasm build and the native build give
+      # byte identical images for the same input
+      - name: build the page and compare it with the native build
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          make wasm
+          make wasm-check
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/web
+
+  # only a push to main goes live, pull requests and other branches stop
+  # after the build above
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    needs: web
+
+    # two quick pushes should go live one after the other, not over each other
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+
+    permissions:
+      pages: write
+      id-token: write
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

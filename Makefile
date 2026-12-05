@@ -8,6 +8,8 @@
 #   make test         runs the criterion tests, then the cli checks in tests/cli_test.sh
 #   make memcheck     runs the tests under valgrind
 #   make fuzz         runs the libfuzzer harness for FUZZ_SECONDS, needs clang
+#   make wasm         builds the web page into build/web, needs emcc from emsdk
+#   make wasm-check   checks the wasm build gives byte identical images to the native one
 #   make clean        removes build/
 #
 # test can be pointed at another mode, for example make test BUILD_MODE=debug
@@ -67,7 +69,7 @@ TOOL_OBJS = $(OUT)/tests/tools/make_bmp.o $(OUT)/tests/bmp_helper.o
 CRITERION_CFLAGS = $(shell pkg-config --cflags criterion 2>/dev/null)
 CRITERION_LIBS = $(shell pkg-config --libs criterion 2>/dev/null)
 
-.PHONY: all debug sanitize coverage test memcheck fuzz clean check-criterion
+.PHONY: all debug sanitize coverage test memcheck fuzz wasm wasm-check clean check-criterion check-emcc
 
 all: $(BIN)
 
@@ -133,6 +135,41 @@ $(FUZZ_BIN): $(filter-out src/main.c,$(SRCS)) tests/fuzz_decode.c
 	    exit 1; }
 	@mkdir -p $(dir $@)
 	clang -D_GNU_SOURCE $(WARNINGS) $(FUZZ_FLAGS) -Isrc -o $@ $^
+
+# the web page links the same sources as the cli, minus main.c, plus
+# web/wasm_api.c, which is the only thing javascript calls, and
+# web/exports.txt lists the functions javascript is allowed to see
+WASM_OUT = build/web
+WASM_FLAGS = -O2 -sMODULARIZE=1 -sEXPORT_NAME=createSteg -sALLOW_MEMORY_GROWTH=1 \
+             -sENVIRONMENT=web,node -sEXPORTED_FUNCTIONS=@web/exports.txt \
+             -sEXPORTED_RUNTIME_METHODS=HEAPU8,UTF8ToString,stringToUTF8,lengthBytesUTF8
+WASM_SRCS = $(filter-out src/main.c,$(SRCS)) web/wasm_api.c
+WASM_OBJS = $(patsubst %.c,build/wasm/%.o,$(notdir $(WASM_SRCS)))
+
+wasm: $(WASM_OUT)/steg.js
+	cp web/index.html web/app.js $(WASM_OUT)/
+
+check-emcc:
+	@command -v emcc >/dev/null || { \
+	    echo "error: make wasm needs emcc, install emsdk and run: source emsdk/emsdk_env.sh" >&2; \
+	    exit 1; }
+
+# -Werror is on for every c file, the link step is left without it
+# because emcc reports its own tool version notices as warnings
+$(WASM_OUT)/steg.js: $(WASM_OBJS) web/exports.txt
+	@mkdir -p $(dir $@)
+	emcc $(WASM_FLAGS) -o $@ $(WASM_OBJS)
+
+build/wasm/%.o: src/%.c | check-emcc
+	@mkdir -p $(dir $@)
+	emcc -D_GNU_SOURCE $(WARNINGS) -O2 -c $< -o $@
+
+build/wasm/%.o: web/%.c | check-emcc
+	@mkdir -p $(dir $@)
+	emcc -D_GNU_SOURCE $(WARNINGS) -O2 -Isrc -c $< -o $@
+
+wasm-check: wasm build/release/steg build/release/make_bmp
+	sh tests/wasm_check.sh build/release/steg build/release/make_bmp $(WASM_OUT)/steg.js
 
 check-criterion:
 	@pkg-config --exists criterion || { \

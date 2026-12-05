@@ -1,0 +1,14 @@
+_malloc
+_free
+_wasm_result
+_wasm_result_size
+_wasm_status_string
+_wasm_capacity
+_wasm_capacity_result
+_wasm_encode
+_wasm_decode
+_wasm_decoded_type
+_wasm_decoded_name
+_wasm_decoded_name_is_safe
+_wasm_diff
+_wasm_stat
