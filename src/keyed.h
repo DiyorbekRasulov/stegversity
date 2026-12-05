@@ -34,7 +34,7 @@
  */
 
 // low bits taken by the salt at the start of the image
-#define KEYED_SALT_SAMPLES (CRYPTO_SALT_SIZE * 8)
+#define KEYED_SALT_SAMPLES ((size_t)CRYPTO_SALT_SIZE * 8u)
 
 // the length block, an 8 byte length and its tag
 #define KEYED_LENGTH_SIZE 8

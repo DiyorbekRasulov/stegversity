@@ -3,63 +3,263 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>stegversity</title>
-<link rel="icon" href="data:,">
-<style>
-    body { font-family: sans-serif; max-width: 960px; margin: 2em auto; padding: 0 1em; color: #222; }
-    fieldset { margin: 1em 0; border: 1px solid #bbb; }
-    textarea { width: 100%; height: 5em; }
-    .panels { display: flex; gap: 1em; }
-    figure { flex: 1; margin: 0; }
-    figure img { width: 100%; aspect-ratio: 4 / 3; object-fit: contain; image-rendering: pixelated; background: #eee; border: 1px solid #bbb; }
-    figcaption { font-size: 0.9em; margin-top: 0.3em; }
-    pre { background: #f4f4f4; padding: 0.6em; white-space: pre-wrap; }
-</style>
+<meta name="description" content="Hide a message or a file in the low bits of a BMP or PNG, then try to catch it with chi-square and RS steganalysis. A C engine compiled to WebAssembly, nothing leaves the browser.">
+<title>stegversity: hide data in images, then try to catch it</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="module" src="./src/main.ts"></script>
 </head>
 <body>
-<h1>stegversity</h1>
-<p>
-    Hides text or a file in the low bits of a 24 bit BMP. This page runs the same C code as the
-    command line tool, compiled to WebAssembly, so nothing you load here leaves your browser.
-    Source and docs are on <a href="https://github.com/DiyorbekRasulov/stegversity">GitHub</a>.
-</p>
+<a class="skip" href="#tool">Skip to the tool</a>
 
-<fieldset>
-    <legend>Carrier</legend>
-    <input type="file" id="carrier" accept=".bmp,image/bmp">
-    <button type="button" id="sample">use a sample picture</button>
-    <p id="capacity"></p>
-</fieldset>
+<header class="masthead">
+    <div class="wrap">
+        <p class="brand">stegversity</p>
+        <h1>Hide a message in the lowest bits of an image, then try to catch it.</h1>
+        <p class="lede">
+            The engine is the same C code as the command line tool, compiled to WebAssembly.
+            Nothing you load here leaves your browser: no uploads, no analytics, no outside requests.
+        </p>
+        <div class="actions">
+            <button type="button" class="button primary" id="try-sample">Try it with a sample photo</button>
+            <a class="button quiet" href="https://github.com/DiyorbekRasulov/stegversity">Source and docs on GitHub</a>
+        </div>
+        <p class="engine-state" id="engine-state" role="status">Loading the engine…</p>
+    </div>
+</header>
 
-<fieldset>
-    <legend>Hide</legend>
-    <label><input type="radio" name="kind" id="kind-text" checked> text</label>
-    <label><input type="radio" name="kind" id="kind-file"> file</label>
-    <p><textarea id="secret-text" placeholder="message to hide"></textarea></p>
-    <p><input type="file" id="secret-file"></p>
-    <button type="button" id="encode" disabled>encode</button>
-    <a id="download" download="secret.bmp" hidden>download the encoded bmp</a>
-</fieldset>
+<main id="tool" class="wrap">
+    <div class="tabs" role="tablist" aria-label="What to do">
+        <button type="button" role="tab" id="tab-hide" aria-controls="panel-hide" aria-selected="true">Hide</button>
+        <button type="button" role="tab" id="tab-reveal" aria-controls="panel-reveal" aria-selected="false" tabindex="-1">Reveal</button>
+        <button type="button" role="tab" id="tab-detect" aria-controls="panel-detect" aria-selected="false" tabindex="-1">Detect</button>
+    </div>
 
-<fieldset>
-    <legend>Reveal</legend>
-    <p>Decodes the encoded image above, or the carrier if nothing has been encoded yet, so you can load a BMP made by the command line tool here too.</p>
-    <button type="button" id="decode" disabled>decode</button>
-    <pre id="decoded"></pre>
-    <a id="decoded-file" hidden></a>
-</fieldset>
+    <section class="panel" id="panel-hide" role="tabpanel" aria-labelledby="tab-hide">
+        <div class="steps">
+            <div class="step">
+                <h2><span class="step-number" aria-hidden="true">1</span> Pick a carrier image</h2>
+                <label class="drop" id="carrier-drop">
+                    <input type="file" id="carrier-input" class="visually-hidden" accept=".bmp,.png,image/bmp,image/png">
+                    <span class="drop-title">Drop a BMP or PNG here, or choose a file</span>
+                    <span class="drop-note" id="carrier-note">24 bit BMP or 8 bit PNG, up to 64 MB</span>
+                </label>
+            </div>
 
-<p id="message"></p>
+            <div class="step">
+                <h2><span class="step-number" aria-hidden="true">2</span> Say what to hide</h2>
+                <fieldset class="segmented">
+                    <legend class="visually-hidden">Kind of secret</legend>
+                    <input type="radio" name="kind" id="kind-text" value="text" checked>
+                    <label for="kind-text">A message</label>
+                    <input type="radio" name="kind" id="kind-file" value="file">
+                    <label for="kind-file">A file</label>
+                </fieldset>
+                <div id="text-group">
+                    <label for="secret-text" class="visually-hidden">Message to hide</label>
+                    <textarea id="secret-text" rows="4" placeholder="Type a message to hide"></textarea>
+                </div>
+                <label class="drop small" id="secret-drop" hidden>
+                    <input type="file" id="secret-input" class="visually-hidden">
+                    <span class="drop-title">Drop the file to hide, or choose one</span>
+                    <span class="drop-note" id="secret-note">Any kind of file that fits</span>
+                </label>
+                <div class="capacity" id="capacity" hidden>
+                    <div class="capacity-track" aria-hidden="true"><div class="capacity-fill" id="capacity-fill"></div></div>
+                    <p class="capacity-text" id="capacity-text" aria-live="polite"></p>
+                </div>
+            </div>
+        </div>
 
-<div class="panels">
-    <figure><img id="original" alt="original"><figcaption>original</figcaption></figure>
-    <figure><img id="encoded" alt="encoded"><figcaption>encoded</figcaption></figure>
-    <figure><img id="map" alt="change map"><figcaption>change map, black means unchanged</figcaption></figure>
-</div>
+        <div class="run">
+            <button type="button" class="button primary" id="encode" disabled>Hide it</button>
+            <p class="message" id="hide-message" role="status"></p>
+        </div>
 
-<pre id="stats"></pre>
+        <p class="note">
+            Password protection is in the command line tool (<code>steg encode --encrypt</code>), which scatters the bits
+            with a key and encrypts them. This page is built without libsodium, so it only does the plain version.
+        </p>
 
-<script src="steg.js"></script>
-<script src="app.js"></script>
+        <div class="result" id="hide-result" hidden>
+            <div class="result-head">
+                <h2>What changed</h2>
+                <fieldset class="segmented zoom">
+                    <legend>Zoom</legend>
+                    <input type="radio" name="zoom" id="zoom-1" value="1" checked><label for="zoom-1">Fit</label>
+                    <input type="radio" name="zoom" id="zoom-4" value="4"><label for="zoom-4">4×</label>
+                    <input type="radio" name="zoom" id="zoom-16" value="16"><label for="zoom-16">16×</label>
+                </fieldset>
+            </div>
+            <div class="viewer" id="viewer">
+                <figure>
+                    <div class="frame"><img id="view-original" alt="The carrier image before anything was hidden"></div>
+                    <figcaption>Before</figcaption>
+                </figure>
+                <figure>
+                    <div class="frame"><img id="view-encoded" alt="The same image with the secret hidden in it"></div>
+                    <figcaption>After, looks the same</figcaption>
+                </figure>
+                <figure>
+                    <div class="frame"><img id="view-map" alt="Change map: black where a byte is unchanged, colour where its lowest bit flipped"></div>
+                    <figcaption>Change map: black is untouched, colour is a flipped low bit</figcaption>
+                </figure>
+            </div>
+            <dl class="stats" id="hide-stats"></dl>
+            <p class="explain-small" id="hide-explain"></p>
+            <div class="run">
+                <a class="button primary" id="download" download="secret.bmp">Download the encoded image</a>
+                <button type="button" class="button quiet" id="to-reveal">Reveal it again</button>
+                <button type="button" class="button quiet" id="to-detect">Run the detector on it</button>
+            </div>
+        </div>
+    </section>
+
+    <section class="panel" id="panel-reveal" role="tabpanel" aria-labelledby="tab-reveal" hidden>
+        <h2 class="visually-hidden">Reveal</h2>
+        <p class="intro">Load an image made here or with the command line tool to get the hidden message or file back out.</p>
+        <label class="drop" id="reveal-drop">
+            <input type="file" id="reveal-input" class="visually-hidden" accept=".bmp,.png,image/bmp,image/png">
+            <span class="drop-title">Drop an encoded BMP or PNG here, or choose a file</span>
+            <span class="drop-note" id="reveal-note">Nothing loaded yet</span>
+        </label>
+        <div class="run">
+            <button type="button" class="button primary" id="decode" disabled>Reveal</button>
+            <button type="button" class="button quiet" id="use-encoded" hidden>Use the image I just made</button>
+            <p class="message" id="reveal-message" role="status"></p>
+        </div>
+        <div class="result" id="reveal-result" hidden>
+            <h3 id="reveal-heading">Hidden message</h3>
+            <pre class="decoded" id="decoded-text" tabindex="0" hidden></pre>
+            <a class="button primary" id="decoded-file" hidden>Download</a>
+        </div>
+    </section>
+
+    <section class="panel" id="panel-detect" role="tabpanel" aria-labelledby="tab-detect" hidden>
+        <h2 class="visually-hidden">Detect</h2>
+        <p class="intro">
+            The other side: four statistical tests look for hidden data in any image, made by this tool or not.
+            Try the examples, all made from the same photo with 12 KB hidden, and see which ones get caught.
+        </p>
+        <div class="examples" role="group" aria-label="Examples">
+            <button type="button" class="example" data-example="clean">
+                <span class="example-name">Clean photo</span>
+                <span class="example-note">nothing hidden</span>
+            </button>
+            <button type="button" class="example" data-example="plain">
+                <span class="example-name">Plain</span>
+                <span class="example-note">bits in order, with a header</span>
+            </button>
+            <button type="button" class="example" data-example="keyed">
+                <span class="example-name">Encrypted</span>
+                <span class="example-note">scattered, no header</span>
+            </button>
+            <button type="button" class="example" data-example="matched">
+                <span class="example-name">Encrypted + matching</span>
+                <span class="example-note">scattered, ±1 steps</span>
+            </button>
+        </div>
+        <label class="drop small" id="detect-drop">
+            <input type="file" id="detect-input" class="visually-hidden" accept=".bmp,.png,image/bmp,image/png">
+            <span class="drop-title">Or drop your own BMP or PNG here</span>
+            <span class="drop-note" id="detect-note">The tests run in your browser</span>
+        </label>
+        <p class="message" id="detect-message" role="status"></p>
+
+        <div class="result" id="detect-result" hidden>
+            <div class="verdict" id="verdict">
+                <p class="verdict-title" id="verdict-title"></p>
+                <p class="verdict-detail" id="verdict-detail"></p>
+            </div>
+            <table class="tests">
+                <caption class="visually-hidden">Results of each test</caption>
+                <thead><tr><th scope="col">Test</th><th scope="col">Result</th><th scope="col">Flags an image when</th></tr></thead>
+                <tbody id="detect-rows"></tbody>
+            </table>
+            <figure class="chart-figure">
+                <div id="scan-chart"></div>
+                <figcaption id="scan-caption">
+                    Chi-square p over longer and longer prefixes of the low bits, in the order the plain encoder writes them.
+                    Data written in order keeps p near 1 for as long as the message runs, then it falls.
+                </figcaption>
+            </figure>
+            <p class="explain-small" id="detect-explain"></p>
+        </div>
+    </section>
+</main>
+
+<section class="explainer wrap" aria-labelledby="how-heading">
+    <h2 id="how-heading">How it works</h2>
+    <div class="explainer-grid">
+        <div>
+            <h3>Hiding</h3>
+            <p>
+                Every pixel is three bytes, red, green and blue, each from 0 to 255. Replacing the last bit of a byte
+                moves that colour by at most one step out of 256, which nobody can see. Eight bytes carry one byte of
+                the secret, after a 22 byte header with a magic number, the length, the type and a CRC.
+            </p>
+            <svg class="diagram" viewBox="0 0 400 150" role="img" aria-labelledby="diagram-title diagram-desc">
+                <title id="diagram-title">One bit of the secret in one colour byte</title>
+                <desc id="diagram-desc">The byte 1 0 1 1 0 1 1 0, value 182, becomes 1 0 1 1 0 1 1 1, value 183. Only the last bit changes.</desc>
+                <g transform="translate(10 20)">
+                    <text class="diagram-label" x="0" y="20">before</text>
+                    <g class="bits" transform="translate(60 0)">
+                        <rect width="30" height="30" x="0"/><text x="15" y="20">1</text>
+                        <rect width="30" height="30" x="32"/><text x="47" y="20">0</text>
+                        <rect width="30" height="30" x="64"/><text x="79" y="20">1</text>
+                        <rect width="30" height="30" x="96"/><text x="111" y="20">1</text>
+                        <rect width="30" height="30" x="128"/><text x="143" y="20">0</text>
+                        <rect width="30" height="30" x="160"/><text x="175" y="20">1</text>
+                        <rect width="30" height="30" x="192"/><text x="207" y="20">1</text>
+                        <rect width="30" height="30" x="224" class="lsb"/><text x="239" y="20">0</text>
+                    </g>
+                    <text class="diagram-value" x="380" y="20">182</text>
+                </g>
+                <g transform="translate(10 96)">
+                    <text class="diagram-label" x="0" y="20">after</text>
+                    <g class="bits" transform="translate(60 0)">
+                        <rect width="30" height="30" x="0"/><text x="15" y="20">1</text>
+                        <rect width="30" height="30" x="32"/><text x="47" y="20">0</text>
+                        <rect width="30" height="30" x="64"/><text x="79" y="20">1</text>
+                        <rect width="30" height="30" x="96"/><text x="111" y="20">1</text>
+                        <rect width="30" height="30" x="128"/><text x="143" y="20">0</text>
+                        <rect width="30" height="30" x="160"/><text x="175" y="20">1</text>
+                        <rect width="30" height="30" x="192"/><text x="207" y="20">1</text>
+                        <rect width="30" height="30" x="224" class="lsb changed"/><text x="239" y="20">1</text>
+                    </g>
+                    <text class="diagram-value" x="380" y="20">183</text>
+                </g>
+                <path class="diagram-arrow" d="M309 54 V 110" />
+                <text class="diagram-note" x="196" y="86">one secret bit</text>
+            </svg>
+        </div>
+        <div>
+            <h3>Catching it</h3>
+            <p>
+                Natural photos have structure in their low bits. Replacing them with message bits makes each pair of
+                values like 182 and 183 equally common, which chi-square measures, and disturbs how smoothly neighbouring
+                pixels change, which RS analysis measures. A message written in order also leaves an edge where it
+                stops, which the prefix scan finds.
+            </p>
+        </div>
+        <div>
+            <h3>What a password changes</h3>
+            <p>
+                With a password the command line tool scatters the bits with a keyed permutation and encrypts them, so
+                there is no header and no edge. RS still catches it, because low bits are still being replaced. Matching
+                fixes that: it steps a byte up or down by one instead of setting its last bit, and the tests here fall to
+                chance. Detectors built for matching exist, so that is not the end of the story.
+            </p>
+        </div>
+    </div>
+    <p class="further">
+        More in the <a href="https://github.com/DiyorbekRasulov/stegversity#readme">README</a>, the
+        <a href="https://github.com/DiyorbekRasulov/stegversity/blob/main/docs/FORMAT.md">payload format</a>, and
+        <a href="https://github.com/DiyorbekRasulov/stegversity/blob/main/docs/DETECTION.md">the detection results on 300 photos</a>.
+    </p>
+</section>
+
+<footer class="wrap footer">
+    <p>The sample photo is a public domain NASA image. MIT licensed.</p>
+</footer>
 </body>
 </html>

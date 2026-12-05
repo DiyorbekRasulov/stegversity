@@ -22,3 +22,7 @@ compile_commands.json
 
 # generated during testing
 *.out
+
+# the web app's dependencies and the engine make wasm builds into it
+web/node_modules/
+web/public/engine/

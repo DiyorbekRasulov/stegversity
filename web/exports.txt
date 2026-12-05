@@ -12,3 +12,7 @@ _wasm_decoded_name
 _wasm_decoded_name_is_safe
 _wasm_diff
 _wasm_stat
+_wasm_detect
+_wasm_detect_value
+_wasm_detect_scan
+_wasm_detect_threshold

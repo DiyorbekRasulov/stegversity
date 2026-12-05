@@ -164,4 +164,52 @@ size_t image_usable_bytes(const Image *image);
 // index has to be below image_usable_bytes
 uint8_t *image_byte_at(const Image *image, size_t index);
 
+/*
+ * walks usable bytes in order without the division image_byte_at does
+ * for every one, the plain encoder and decoder go through this, it was
+ * the hottest part of encode in the profile in docs/BENCHMARKS.md
+ *
+ * the caller checks the range first, the same as with image_byte_at
+ */
+typedef struct
+{
+    const Image *image;
+    size_t index;
+
+    // where the current row starts in data and how far along it we are
+    size_t row_offset;
+    size_t column;
+    size_t row_bytes;
+
+} ImageCursor;
+
+// puts the cursor on usable byte number index, which can be image_usable_bytes for an empty walk
+void image_cursor_start(ImageCursor *cursor, const Image *image, size_t index);
+
+// the byte under the cursor, then moves it on by one
+static inline uint8_t *image_cursor_next(ImageCursor *cursor)
+{
+    uint8_t *byte;
+
+    // a png with transparent pixels has no rows to walk, its list decides
+    if (cursor->image->visible != NULL)
+    {
+        byte = image_byte_at(cursor->image, cursor->index);
+    }
+    else
+    {
+        byte = &cursor->image->data[cursor->row_offset + cursor->column];
+
+        if (++cursor->column == cursor->row_bytes)
+        {
+            cursor->column = 0;
+            cursor->row_offset += cursor->image->row_stride;
+        }
+    }
+
+    cursor->index++;
+
+    return byte;
+}
+
 #endif

@@ -380,3 +380,36 @@ Test(encode, matched_image_decodes_and_moves_each_byte_by_at_most_one)
 }
 
 #endif
+
+/*
+ * the cursor the encoder and decoder walk with has to land on exactly
+ * the byte image_byte_at gives, from any starting point, widths 5 and 7
+ * leave 1 and 3 padding bytes per row and width 4 leaves none
+ */
+Test(encode, cursor_walks_the_same_bytes_as_byte_at)
+{
+    const uint32_t widths[] = { 4, 5, 7 };
+
+    for (size_t w = 0; w < sizeof(widths) / sizeof(widths[0]); w++)
+    {
+        uint8_t *file = NULL;
+        Image *image = make_image(widths[w], 6, &file);
+        size_t usable = image_usable_bytes(image);
+
+        for (size_t start = 0; start < usable; start++)
+        {
+            ImageCursor cursor;
+
+            image_cursor_start(&cursor, image, start);
+
+            for (size_t index = start; index < usable; index++)
+            {
+                cr_assert_eq(image_cursor_next(&cursor), image_byte_at(image, index),
+                             "width %u, start %zu, index %zu", widths[w], start, index);
+            }
+        }
+
+        free_image(image);
+        free(file);
+    }
+}

@@ -1,6 +1,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "detect.h"
 #include "diff.h"
 #include "format.h"
 #include "image.h"
@@ -29,6 +30,9 @@ static size_t result_size = 0;
 static size_t capacity = 0;
 static DiffStats stats;
 static StegPayload decoded;
+static DetectReport report;
+static DetectReason reason;
+static double scan[DETECT_SCAN_STEPS];
 
 static void drop_result(void)
 {
@@ -194,5 +198,89 @@ size_t wasm_stat(int which)
         return stats.bits_written;
     default:
         return 0;
+    }
+}
+
+StegStatus wasm_detect(const uint8_t *carrier, size_t carrier_size)
+{
+    Image *image = NULL;
+
+    memset(&report, 0, sizeof(report));
+    reason = DETECT_NONE;
+
+    StegStatus status = image_parse(carrier, carrier_size, &image);
+
+    if (status != STEG_OK)
+    {
+        return status;
+    }
+
+    status = steg_detect(image, &report, scan);
+
+    if (status == STEG_OK)
+    {
+        reason = detect_verdict(&report);
+    }
+
+    free_image(image);
+
+    return status;
+}
+
+/*
+ * the same idea as wasm_stat, a rate the test could not compute comes
+ * back as -1 so the page can say so instead of drawing a zero
+ */
+double wasm_detect_value(int which)
+{
+    switch (which)
+    {
+    case 0:
+        return (double)report.samples;
+    case 1:
+        return report.signature.header_valid ? 2.0 : report.signature.has_magic ? 1.0 : 0.0;
+    case 2:
+        return (double)report.signature.hidden_bytes;
+    case 3:
+        return report.chi.p;
+    case 4:
+        return report.scan_fraction;
+    case 5:
+        return (double)report.scan_bytes;
+    case 6:
+        return report.rs_combined.valid ? report.rs_combined.rate : -1.0;
+    case 7:
+        return (double)reason;
+    default:
+        return 0.0;
+    }
+}
+
+/* the p of each prefix the scan tried, -1 where there was not enough data */
+double wasm_detect_scan(int step)
+{
+    if (step < 0 || step >= DETECT_SCAN_STEPS)
+    {
+        return -1.0;
+    }
+
+    return scan[step];
+}
+
+/* the verdict thresholds from detect.h, so the chart can draw them without a second copy in javascript */
+double wasm_detect_threshold(int which)
+{
+    switch (which)
+    {
+    case 0:
+        return DETECT_CHI_THRESHOLD;
+    case 1:
+        return DETECT_SCAN_FRACTION_THRESHOLD;
+    case 2:
+        return DETECT_RS_THRESHOLD;
+    case 3:
+        return DETECT_SCAN_THRESHOLD;
+    default:
+        return 0.0;
     }
 }

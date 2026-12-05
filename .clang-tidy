@@ -1,0 +1,18 @@
+# the static analysis ci runs on src/, every warning is an error
+#
+# left out on purpose:
+#   easily-swappable-parameters  fires on every (buffer, size) pair, which is most of the api
+#   assignment-in-if-condition   none of these exist, and the check is noisy on macros
+#   insecure-api.DeprecatedOrUnsafeBufferHandling  wants memcpy_s, which glibc does not have
+Checks: >
+  -*,
+  clang-analyzer-*,
+  -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-assignment-in-if-condition,
+  cert-err34-c,
+  cert-flp30-c,
+  misc-redundant-expression
+WarningsAsErrors: '*'
+HeaderFilterRegex: 'src/.*'

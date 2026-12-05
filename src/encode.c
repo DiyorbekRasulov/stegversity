@@ -58,6 +58,31 @@ StegStatus encode_data(Image *image, const uint8_t *blob, size_t blob_size, cons
     }
 
     size_t position = 0;
+    ImageCursor cursor;
+
+    image_cursor_start(&cursor, image, 0);
+
+    /*
+     * plain replacing needs no sample index and no coin, so it gets its
+     * own loop with the bit written in place instead of a call to
+     * embed_bit and get_bit for every bit, it gives the same bytes
+     */
+    if (!method->match)
+    {
+        for (size_t i = 0; i < blob_size; i++)
+        {
+            unsigned int byte = blob[i];
+
+            for (unsigned int shift = 8; shift-- > 0;)
+            {
+                uint8_t *target = image_cursor_next(&cursor);
+
+                *target = (uint8_t)((*target & 0xFEu) | ((byte >> shift) & 1u));
+            }
+        }
+
+        return STEG_OK;
+    }
 
     for (size_t i = 0; i < blob_size; i++)
     {
@@ -66,7 +91,7 @@ StegStatus encode_data(Image *image, const uint8_t *blob, size_t blob_size, cons
         {
             uint8_t value = get_bit(blob[i], bit);
 
-            uint8_t *target = image_byte_at(image, position);
+            uint8_t *target = image_cursor_next(&cursor);
 
             *target = embed_bit(*target, value, method, position);
 

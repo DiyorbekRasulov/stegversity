@@ -127,8 +127,8 @@ DetectChi detect_chi_square(const uint64_t counts[256])
 
     for (unsigned int k = 0; k < 128; k++)
     {
-        double even = (double)counts[2 * k];
-        double odd = (double)counts[2 * k + 1];
+        double even = (double)counts[2u * (size_t)k];
+        double odd = (double)counts[2u * (size_t)k + 1u];
         double expected = (even + odd) / 2.0;
 
         /*

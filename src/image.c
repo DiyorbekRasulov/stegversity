@@ -570,3 +570,16 @@ uint8_t *image_byte_at(const Image *image, size_t index)
     /* then skip past the padding of every row before it */
     return &image->data[row * image->row_stride + column];
 }
+
+void image_cursor_start(ImageCursor *cursor, const Image *image, size_t index)
+{
+    assert(index <= image_usable_bytes(image));
+
+    cursor->image = image;
+    cursor->index = index;
+    cursor->row_bytes = (size_t)image->width * (size_t)image->channels;
+
+    // the same split image_byte_at does, once instead of for every byte
+    cursor->row_offset = cursor->row_bytes ? (index / cursor->row_bytes) * image->row_stride : 0;
+    cursor->column = cursor->row_bytes ? index % cursor->row_bytes : 0;
+}

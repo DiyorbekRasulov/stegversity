@@ -28,7 +28,9 @@ StegStatus decode_bytes(const Image *image,
         return STEG_ERR_FORMAT;
     }
 
-    size_t position = start * 8;
+    ImageCursor cursor;
+
+    image_cursor_start(&cursor, image, start * 8);
 
     for (size_t i = 0; i < count; i++)
     {
@@ -36,7 +38,7 @@ StegStatus decode_bytes(const Image *image,
 
         for (int bit = 0; bit < 8; bit++)
         {
-            const uint8_t *source = image_byte_at(image, position);
+            const uint8_t *source = image_cursor_next(&cursor);
 
             /*
              * shift what we have up one and drop the new bit in at the
@@ -49,8 +51,6 @@ StegStatus decode_bytes(const Image *image,
             unsigned int shifted = ((unsigned int)rebuilt << 1) | ((unsigned int)*source & 1u);
 
             rebuilt = (uint8_t)shifted;
-
-            position++;
         }
 
         out[i] = rebuilt;

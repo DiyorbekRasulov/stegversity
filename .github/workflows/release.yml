@@ -1,0 +1,60 @@
+# pushing a tag like v1.2.0 builds the linux binary, writes SHA256SUMS,
+# attests where the binary came from, and publishes a github release
+#
+# anyone can check a download with
+#   sha256sum -c SHA256SUMS
+#   gh attestation verify steg-linux-x86_64 --repo DiyorbekRasulov/stegversity
+
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libcriterion-dev libsodium-dev libpng-dev
+
+      # the release is only built from a commit whose tests pass
+      - name: build and test
+        run: |
+          make
+          make test
+
+      - name: package
+        run: |
+          mkdir dist
+          cp build/release/steg dist/steg-linux-x86_64
+          cd dist
+          sha256sum steg-linux-x86_64 > SHA256SUMS
+
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: dist/steg-linux-x86_64
+
+      # the binary links libsodium and libpng dynamically, the notes say so
+      - name: publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/steg-linux-x86_64 dist/SHA256SUMS \
+            --title "$GITHUB_REF_NAME" \
+            --notes "Linux x86_64 build of steg, made by .github/workflows/release.yml from this tag. Needs libsodium and libpng at run time: sudo apt install libsodium23 libpng16-16t64. Verify with sha256sum -c SHA256SUMS and gh attestation verify steg-linux-x86_64 --repo DiyorbekRasulov/stegversity."

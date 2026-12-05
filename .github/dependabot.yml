@@ -1,0 +1,12 @@
+# opens a pull request when a pinned action or a web dependency has a new release
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: weekly

@@ -1,0 +1,16 @@
+{
+  "name": "stegversity-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "size": "node scripts/size.mjs ../build/web",
+    "test": "node scripts/e2e.mjs ../build/web"
+  },
+  "devDependencies": {
+    "playwright-core": "1.65.2",
+    "typescript": "7.0.2",
+    "vite": "8.4.1"
+  }
+}

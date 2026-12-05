@@ -8,11 +8,14 @@
 #   make test         runs the criterion tests, then the cli checks in tests/cli_test.sh
 #   make memcheck     runs the tests under valgrind
 #   make fuzz         runs each libfuzzer harness for FUZZ_SECONDS, needs clang
-#   make wasm         builds the web page into build/web, needs emcc from emsdk
+#   make wasm         builds the web page into build/web, needs emcc from emsdk and node
 #   make wasm-check   checks the wasm build gives byte identical images to the native one
+#   make web-test     checks the page's size budget and drives it in chrome
+#   make bench        times encode, decode and detect in memory, see docs/BENCHMARKS.md
+#   make tidy         runs clang-tidy on src/ with the checks in .clang-tidy
 #   make eval         measures steg detect on 300 div2k photos, writes docs/DETECTION.md
 #                     needs network, imagemagick, python3 and matplotlib, takes minutes
-#   make clean        removes build/
+#   make clean        removes build/ and the engine copied into web/public
 #
 # test can be pointed at another mode, for example make test BUILD_MODE=debug
 
@@ -90,7 +93,7 @@ TOOL_OBJS = $(OUT)/tests/tools/make_bmp.o $(OUT)/tests/bmp_helper.o
 CRITERION_CFLAGS = $(shell pkg-config --cflags criterion 2>/dev/null)
 CRITERION_LIBS = $(shell pkg-config --libs criterion 2>/dev/null)
 
-.PHONY: all debug sanitize coverage test memcheck fuzz wasm wasm-check clean check-criterion check-emcc check-libpng eval
+.PHONY: all debug sanitize coverage test memcheck fuzz wasm wasm-check web-test bench tidy clean check-criterion check-emcc check-libpng eval
 
 all: $(BIN)
 
@@ -195,16 +198,28 @@ eval: $(BIN)
 # web/exports.txt lists the functions javascript is allowed to see,
 # emscripten ships its own libpng and zlib, USE_LIBPNG fetches and
 # builds them the first time and is needed on compile and link both
+#
+# the engine goes into web/public/engine, where vite serves it in
+# development and copies it into build/web on a build, it is an es
+# module so the page can load it after first paint with import()
 WASM_OUT = build/web
+ENGINE = web/public/engine/steg.js
 WASM_PNG = -sUSE_LIBPNG=1
-WASM_FLAGS = -O2 $(WASM_PNG) -sMODULARIZE=1 -sEXPORT_NAME=createSteg -sALLOW_MEMORY_GROWTH=1 \
-             -sENVIRONMENT=web,node -sEXPORTED_FUNCTIONS=@web/exports.txt \
+WASM_FLAGS = -O2 $(WASM_PNG) -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createSteg \
+             -sALLOW_MEMORY_GROWTH=1 -sENVIRONMENT=web,node -sEXPORTED_FUNCTIONS=@web/exports.txt \
              -sEXPORTED_RUNTIME_METHODS=HEAPU8,UTF8ToString,stringToUTF8,lengthBytesUTF8
 WASM_SRCS = $(filter-out src/main.c,$(SRCS)) web/wasm_api.c
 WASM_OBJS = $(patsubst %.c,build/wasm/%.o,$(notdir $(WASM_SRCS)))
+WEB_SRCS = $(wildcard web/src/*.ts web/src/*.css) web/index.html web/vite.config.ts web/tsconfig.json
 
-wasm: $(WASM_OUT)/steg.js
-	cp web/index.html web/app.js $(WASM_OUT)/
+# npm ci only reruns when the lock file changes
+wasm: $(WASM_OUT)/index.html
+
+$(WASM_OUT)/index.html: $(ENGINE) $(WEB_SRCS) web/node_modules/.package-lock.json
+	cd web && npm run build
+
+web/node_modules/.package-lock.json: web/package-lock.json
+	cd web && npm ci
 
 check-emcc:
 	@command -v emcc >/dev/null || { \
@@ -213,7 +228,7 @@ check-emcc:
 
 # -Werror is on for every c file, the link step is left without it
 # because emcc reports its own tool version notices as warnings
-$(WASM_OUT)/steg.js: $(WASM_OBJS) web/exports.txt
+$(ENGINE): $(WASM_OBJS) web/exports.txt
 	@mkdir -p $(dir $@)
 	emcc $(WASM_FLAGS) -o $@ $(WASM_OBJS)
 
@@ -225,8 +240,13 @@ build/wasm/%.o: web/%.c | check-emcc
 	@mkdir -p $(dir $@)
 	emcc -D_GNU_SOURCE $(WARNINGS) -O2 -Isrc -c $< -o $@
 
-wasm-check: wasm build/release/steg build/release/make_bmp
-	sh tests/wasm_check.sh build/release/steg build/release/make_bmp $(WASM_OUT)/steg.js
+wasm-check: $(ENGINE) build/release/steg build/release/make_bmp
+	sh tests/wasm_check.sh build/release/steg build/release/make_bmp $(ENGINE)
+
+# the browser tests drive the built page in chrome, CHROME can point
+# at a chrome or chromium binary when it is not in the usual place
+web-test: wasm build/release/steg
+	cd web && npm run size && npm test
 
 check-libpng:
 	@pkg-config --exists libpng || { \
@@ -260,6 +280,26 @@ $(OUT)/pngfile.o: src/pngfile.c | check-libpng
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(PNG_CFLAGS) $(CFLAGS) -c $< -o $@
 
+# static analysis with the checks in .clang-tidy, any finding fails
+tidy:
+	@command -v clang-tidy >/dev/null || { \
+	    echo "error: make tidy needs clang-tidy, on ubuntu run: sudo apt install clang-tidy" >&2; \
+	    exit 1; }
+	clang-tidy --quiet $(SRCS) -- -D_GNU_SOURCE $(SODIUM_CPPFLAGS) $(PNG_CFLAGS) -std=c11
+
+# always the release build, a benchmark of a debug or sanitizer build
+# would measure the instrumentation
+bench:
+	$(MAKE) BUILD_MODE=release build/release/bench
+	./build/release/bench $(BENCH_RUNS)
+
+$(OUT)/bench: $(OUT)/benchobj/bench.o $(LIB_OBJS)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LIBS)
+
+$(OUT)/benchobj/%.o: bench/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -c $< -o $@
+
 $(OUT)/tests/tools/%.o: tests/tools/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -Itests -c $< -o $@
@@ -269,6 +309,6 @@ $(OUT)/tests/%.o: tests/%.c | check-criterion
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc $(CRITERION_CFLAGS) $(PNG_CFLAGS) -c $< -o $@
 
 clean:
-	rm -rf build
+	rm -rf build web/public/engine
 
--include $(OBJS:.o=.d) $(TEST_OBJS:.o=.d) $(TOOL_OBJS:.o=.d)
+-include $(OBJS:.o=.d) $(TEST_OBJS:.o=.d) $(TOOL_OBJS:.o=.d) $(OUT)/benchobj/bench.d

@@ -9,6 +9,10 @@ on:
   push:
   pull_request:
 
+# read only unless a job asks for more, deploy and the release workflow do
+permissions:
+  contents: read
+
 jobs:
   build-and-test:
     runs-on: ubuntu-24.04
@@ -17,7 +21,7 @@ jobs:
     timeout-minutes: 30
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: install tools
         run: |
@@ -43,7 +47,7 @@ jobs:
       - name: tests under valgrind
         run: make memcheck
 
-      # the decode, detect and keyed harnesses, 60 seconds each
+      # the decode, detect, keyed and png harnesses, 60 seconds each
       - name: fuzz each harness for 60 seconds
         run: make fuzz FUZZ_SECONDS=60
 
@@ -58,7 +62,7 @@ jobs:
       # that caused it, so that file gets kept
       - name: keep any fuzzer crash input
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: fuzz-crashes
           path: |
@@ -68,6 +72,22 @@ jobs:
             build/fuzz/png-crash-*
           if-no-files-found: ignore
 
+  # clang-tidy with the checks in .clang-tidy, warnings are errors
+  static-analysis:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libsodium-dev libpng-dev clang-tidy
+
+      - name: clang-tidy
+        run: make tidy
+
   # the web page is the same c code built with emscripten, the version is
   # pinned so a new emscripten release cannot change the page by itself
   web:
@@ -76,7 +96,7 @@ jobs:
     timeout-minutes: 20
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       # make_bmp, which the wasm check uses, is built from the test helpers
       - name: install tools
@@ -90,15 +110,21 @@ jobs:
           "$RUNNER_TEMP/emsdk/emsdk" install 7.0.2
           "$RUNNER_TEMP/emsdk/emsdk" activate 7.0.2
 
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+
       # wasm-check fails unless the wasm build and the native build give
-      # byte identical images for the same input
+      # byte identical images for the same input, web-test then checks the
+      # size budget and drives the built page in the runner's chrome
       - name: build the page and compare it with the native build
         run: |
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
           make wasm
           make wasm-check
+          make web-test
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: build/web
 
@@ -124,4 +150,20 @@ jobs:
 
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
+
+  # lighthouse on the page as it is actually served, the thresholds are
+  # in .github/lighthouse.json
+  lighthouse:
+    runs-on: ubuntu-24.04
+    needs: deploy
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: treosh/lighthouse-ci-action@3e7e23fb74242897f95c0ba9cabad3d0227b9b18 # v12
+        with:
+          urls: https://diyorbekrasulov.github.io/stegversity/
+          configPath: .github/lighthouse.json
+          runs: 3
