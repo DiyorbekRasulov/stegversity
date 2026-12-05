@@ -43,7 +43,8 @@ jobs:
       - name: tests under valgrind
         run: make memcheck
 
-      - name: fuzz for 60 seconds
+      # the decode harness then the detect harness, 60 seconds each
+      - name: fuzz each harness for 60 seconds
         run: make fuzz FUZZ_SECONDS=60
 
       # someone without libsodium still has to get a working tool that
@@ -60,7 +61,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: fuzz-crashes
-          path: build/fuzz/crash-*
+          path: |
+            build/fuzz/crash-*
+            build/fuzz/detect-crash-*
           if-no-files-found: ignore
 
   # the web page is the same c code built with emscripten, the version is

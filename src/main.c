@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include "crypto.h"
+#include "detect.h"
 #include "diff.h"
 #include "fileio.h"
 #include "status.h"
@@ -31,6 +32,7 @@ static void print_usage(FILE *out)
             "  steg decode   --carrier image.bmp [--output path] [--password-stdin]\n"
             "  steg capacity --carrier image.bmp [--file secret] [--encrypt]\n"
             "  steg diff     --original image.bmp --encoded out.bmp [--map change.bmp]\n"
+            "  steg detect   --carrier image.bmp [--json] [--scan scan.csv]\n"
             "  steg --help\n"
             "\n"
             "examples:\n"
@@ -39,6 +41,7 @@ static void print_usage(FILE *out)
             "  steg encode --carrier cat.bmp --text \"meet at noon\" --output note.bmp --encrypt\n"
             "  steg capacity --carrier cat.bmp --file notes.pdf\n"
             "  steg diff --original cat.bmp --encoded cat_secret.bmp --map change.bmp\n"
+            "  steg detect --carrier unknown.bmp\n"
             "\n"
             "decode prints a hidden message to stdout, and saves a hidden file\n"
             "under its stored name in the current folder unless --output is given\n"
@@ -46,9 +49,12 @@ static void print_usage(FILE *out)
             "--encrypt asks for a password with echo turned off, --password-stdin\n"
             "reads it from the first line of stdin instead, for scripts\n"
             "\n"
+            "detect looks for signs of hidden data in any 24 bit bmp, not just\n"
+            "ones this tool made, and exits 8 when it finds some\n"
+            "\n"
             "exit codes: 0 ok, 1 bad arguments, 2 file error, 3 not a supported\n"
             "format, 4 carrier too small, 5 encryption problem, 6 out of memory,\n"
-            "7 damaged\n"
+            "7 damaged, 8 detect found signs of hidden data\n"
             "\n"
             "%s\n", crypto_available() ? "this build has encryption"
                                         : "this build has no encryption, install libsodium and rebuild");
@@ -89,6 +95,10 @@ typedef struct
     const char *encoded;
     const char *map;
 
+    // only used by detect
+    int json;
+    const char *scan;
+
 } Options;
 
 /*
@@ -110,6 +120,8 @@ static int parse_options(int argc, char *argv[], Options *options)
         { "encoded", required_argument, NULL, 'E' },
         { "map", required_argument, NULL, 'M' },
         { "password-stdin", no_argument, NULL, 'P' },
+        { "json", no_argument, NULL, 'J' },
+        { "scan", required_argument, NULL, 'S' },
         { NULL, 0, NULL, 0 }
     };
 
@@ -155,6 +167,14 @@ static int parse_options(int argc, char *argv[], Options *options)
 
             case 'P':
                 options->password_stdin = 1;
+                break;
+
+            case 'J':
+                options->json = 1;
+                break;
+
+            case 'S':
+                options->scan = optarg;
                 break;
 
             case 'h':
@@ -628,7 +648,8 @@ static int run_diff(const Options *options)
     }
 
     if (options->carrier != NULL || options->text != NULL || options->file != NULL ||
-        options->output != NULL || options->encrypt || options->password_stdin)
+        options->output != NULL || options->encrypt || options->password_stdin ||
+        options->json || options->scan != NULL)
     {
         fprintf(stderr, "steg: diff only takes --original, --encoded and --map\n");
         return STEG_ERR_USAGE;
@@ -715,6 +736,258 @@ cleanup:
     return code;
 }
 
+static const char *CHANNEL_NAMES[3] = { "blue", "green", "red" };
+
+static const char *reason_name(DetectReason reason)
+{
+    switch (reason)
+    {
+        case DETECT_BY_SIGNATURE:
+            return "signature";
+
+        case DETECT_BY_CHI:
+            return "chi-square";
+
+        case DETECT_BY_SCAN:
+            return "scan";
+
+        case DETECT_BY_RS:
+            return "rs";
+
+        default:
+            return "none";
+    }
+}
+
+static void print_detect_text(const DetectReport *report, DetectReason reason)
+{
+    printf("samples           %zu pixel bytes\n", report->samples);
+
+    if (report->signature.header_valid)
+    {
+        printf("signature         a valid steg header, %zu hidden bytes\n",
+               report->signature.hidden_bytes);
+    }
+    else if (report->signature.has_magic)
+    {
+        printf("signature         STEG magic but the header does not parse\n");
+    }
+    else
+    {
+        printf("signature         none\n");
+    }
+
+    if (report->chi.p < 0.0)
+    {
+        printf("chi-square        not enough data\n");
+    }
+    else
+    {
+        printf("chi-square        p %.4f over %u value pairs\n", report->chi.p, report->chi.pairs);
+    }
+
+    printf("prefix scan       looks embedded for the first %.0f%% of samples, about %zu bytes\n",
+           report->scan_fraction * 100.0, report->scan_bytes);
+
+    printf("rs rate          ");
+
+    for (int channel = 0; channel < 3; channel++)
+    {
+        if (report->rs[channel].valid)
+        {
+            printf(" %s %.3f", CHANNEL_NAMES[channel], report->rs[channel].rate);
+        }
+        else
+        {
+            printf(" %s none", CHANNEL_NAMES[channel]);
+        }
+    }
+
+    if (report->rs_combined.valid)
+    {
+        printf(", combined %.3f\n", report->rs_combined.rate);
+    }
+    else
+    {
+        printf(", combined none\n");
+    }
+
+    switch (reason)
+    {
+        case DETECT_BY_SIGNATURE:
+            printf("verdict           evidence of hidden data, a steg header is in the low bits\n");
+            break;
+
+        case DETECT_BY_CHI:
+            printf("verdict           evidence of hidden data, chi-square p is at least %.2f\n",
+                   DETECT_CHI_THRESHOLD);
+            break;
+
+        case DETECT_BY_SCAN:
+            printf("verdict           evidence of hidden data, the prefix scan runs past %.0f%%\n",
+                   DETECT_SCAN_FRACTION_THRESHOLD * 100.0);
+            break;
+
+        case DETECT_BY_RS:
+            printf("verdict           evidence of hidden data, rs rate is above %.2f\n",
+                   DETECT_RS_THRESHOLD);
+            break;
+
+        default:
+            printf("verdict           no evidence, chi-square p under %.2f, scan within %.0f%%, "
+                   "rs rate at most %.2f\n",
+                   DETECT_CHI_THRESHOLD, DETECT_SCAN_FRACTION_THRESHOLD * 100.0, DETECT_RS_THRESHOLD);
+            break;
+    }
+}
+
+/* a number, or null when the test had nothing to say */
+static void print_json_rate(const char *name, const DetectRs *rs, const char *after)
+{
+    if (rs->valid)
+    {
+        printf("    \"%s\": %.6f%s\n", name, rs->rate, after);
+    }
+    else
+    {
+        printf("    \"%s\": null%s\n", name, after);
+    }
+}
+
+static void print_detect_json(const DetectReport *report, DetectReason reason)
+{
+    printf("{\n");
+    printf("  \"samples\": %zu,\n", report->samples);
+    printf("  \"signature\": { \"magic\": %s, \"header_valid\": %s, \"hidden_bytes\": %zu },\n",
+           report->signature.has_magic ? "true" : "false",
+           report->signature.header_valid ? "true" : "false",
+           report->signature.hidden_bytes);
+
+    if (report->chi.p < 0.0)
+    {
+        printf("  \"chi\": { \"p\": null, \"statistic\": %.6f, \"pairs\": %u },\n",
+               report->chi.statistic, report->chi.pairs);
+    }
+    else
+    {
+        printf("  \"chi\": { \"p\": %.6f, \"statistic\": %.6f, \"pairs\": %u },\n",
+               report->chi.p, report->chi.statistic, report->chi.pairs);
+    }
+
+    printf("  \"scan\": { \"fraction\": %.6f, \"bytes\": %zu },\n",
+           report->scan_fraction, report->scan_bytes);
+    printf("  \"rs\": {\n");
+    print_json_rate("blue", &report->rs[0], ",");
+    print_json_rate("green", &report->rs[1], ",");
+    print_json_rate("red", &report->rs[2], ",");
+    print_json_rate("combined", &report->rs_combined, "");
+    printf("  },\n");
+    printf("  \"verdict\": \"%s\",\n", reason == DETECT_NONE ? "clean" : "evidence");
+    printf("  \"reason\": \"%s\"\n", reason_name(reason));
+    printf("}\n");
+}
+
+/* one line per scan step, for plotting */
+static StegStatus write_scan(const char *path, const double *scan_p, size_t samples)
+{
+    FILE *out = fopen(path, "w");
+
+    if (out == NULL)
+    {
+        return STEG_ERR_IO;
+    }
+
+    int ok = fprintf(out, "step,fraction,samples,p\n") > 0;
+
+    for (size_t step = 1; ok && step <= DETECT_SCAN_STEPS; step++)
+    {
+        /* the same prefix length detect_chi_scan used */
+        size_t end = samples / DETECT_SCAN_STEPS * step + samples % DETECT_SCAN_STEPS * step / DETECT_SCAN_STEPS;
+
+        if (scan_p[step - 1] < 0.0)
+        {
+            ok = fprintf(out, "%zu,%.4f,%zu,\n", step, (double)step / DETECT_SCAN_STEPS, end) > 0;
+        }
+        else
+        {
+            ok = fprintf(out, "%zu,%.4f,%zu,%.6f\n", step, (double)step / DETECT_SCAN_STEPS, end,
+                         scan_p[step - 1]) > 0;
+        }
+    }
+
+    if (fclose(out) != 0)
+    {
+        ok = 0;
+    }
+
+    return ok ? STEG_OK : STEG_ERR_IO;
+}
+
+static int run_detect(const Options *options)
+{
+    if (options->carrier == NULL)
+    {
+        fprintf(stderr, "steg: detect needs --carrier\n");
+        return STEG_ERR_USAGE;
+    }
+
+    if (options->text != NULL || options->file != NULL || options->output != NULL ||
+        options->encrypt || options->password_stdin || options->original != NULL ||
+        options->encoded != NULL || options->map != NULL)
+    {
+        fprintf(stderr, "steg: detect only takes --carrier, --json and --scan\n");
+        return STEG_ERR_USAGE;
+    }
+
+    Image *image = NULL;
+    DetectReport report;
+    double scan_p[DETECT_SCAN_STEPS];
+
+    StegStatus status = load_bmp(options->carrier, &image);
+
+    if (status != STEG_OK)
+    {
+        return fail(options->carrier, status);
+    }
+
+    status = steg_detect(image, &report, scan_p);
+
+    free_image(image);
+
+    if (status != STEG_OK)
+    {
+        return fail("detect", status);
+    }
+
+    if (options->scan != NULL)
+    {
+        status = write_scan(options->scan, scan_p, report.samples);
+
+        if (status != STEG_OK)
+        {
+            return fail(options->scan, status);
+        }
+    }
+
+    DetectReason reason = detect_verdict(&report);
+
+    if (options->json)
+    {
+        print_detect_json(&report, reason);
+    }
+    else
+    {
+        print_detect_text(&report, reason);
+    }
+
+    if (fflush(stdout) != 0)
+    {
+        return fail("stdout", STEG_ERR_IO);
+    }
+
+    return reason == DETECT_NONE ? STEG_OK : STEG_EVIDENCE;
+}
+
 int main(int argc, char *argv[])
 {
     if (argc < 2)
@@ -732,7 +1005,8 @@ int main(int argc, char *argv[])
     }
 
     if (strcmp(command, "encode") != 0 && strcmp(command, "decode") != 0 &&
-        strcmp(command, "capacity") != 0 && strcmp(command, "diff") != 0)
+        strcmp(command, "capacity") != 0 && strcmp(command, "diff") != 0 &&
+        strcmp(command, "detect") != 0)
     {
         fprintf(stderr, "steg: unknown command '%s', run steg --help for usage\n", command);
         return STEG_ERR_USAGE;
@@ -754,6 +1028,17 @@ int main(int argc, char *argv[])
     if (options.carrier == NULL)
     {
         fprintf(stderr, "steg: --carrier is required\n");
+        return STEG_ERR_USAGE;
+    }
+
+    if (strcmp(command, "detect") == 0)
+    {
+        return run_detect(&options);
+    }
+
+    if (options.json || options.scan != NULL)
+    {
+        fprintf(stderr, "steg: --json and --scan only go with detect\n");
         return STEG_ERR_USAGE;
     }
 

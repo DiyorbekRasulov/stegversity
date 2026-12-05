@@ -33,7 +33,12 @@ typedef enum
 
     // the hidden data came out but its crc does not match, so it was
     // damaged somewhere between encoding and decoding
-    STEG_ERR_CORRUPT = 7
+    STEG_ERR_CORRUPT = 7,
+
+    // not an error, detect found signs of hidden data, it has its own
+    // code so a script can tell this apart from a clean image (0) and
+    // from a file it could not read (2 or 3)
+    STEG_EVIDENCE = 8
 
 } StegStatus;
 

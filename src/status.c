@@ -35,6 +35,9 @@ const char *steg_status_string(StegStatus status)
         case STEG_ERR_CORRUPT:
             return "the hidden data is damaged, its checksum does not match";
 
+        case STEG_EVIDENCE:
+            return "found signs of hidden data";
+
         default:
             return "unknown error";
     }

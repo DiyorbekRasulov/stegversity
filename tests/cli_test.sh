@@ -16,6 +16,9 @@ STEG="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 MAKE_BMP="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
 RUN="${RUN:-}"
 
+# a real photo for detect, found next to this script
+PHOTO="$(cd "$(dirname "$0")" && pwd)/fixtures/photo.bmp"
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -227,6 +230,25 @@ check "the map is a bmp steg can read" 0 $RUN "$STEG" capacity --carrier "$work/
 check "diff refuses images of different sizes" 3 \
     $RUN "$STEG" diff --original "$work/carrier.bmp" --encoded "$work/tiny.bmp"
 check "diff needs both images" 1 $RUN "$STEG" diff --original "$work/carrier.bmp"
+
+# detect on a clean photo, on our own output, and on things it should refuse
+check "detect calls the clean photo clean" 0 $RUN "$STEG" detect --carrier "$PHOTO"
+expect "with a no evidence verdict" grep -q "^verdict           no evidence" "$work/stdout"
+check "detect flags the 9000 byte encode with exit 8" 8 \
+    $RUN "$STEG" detect --carrier "$work/encoded.bmp"
+expect "because of its header" grep -q "a valid steg header, 9032 hidden bytes" "$work/stdout"
+check "detect --json" 8 $RUN "$STEG" detect --carrier "$work/encoded.bmp" --json
+expect "json says evidence by signature" grep -q '"reason": "signature"' "$work/stdout"
+check "detect --scan writes a csv" 0 $RUN "$STEG" detect --carrier "$PHOTO" --scan "$work/scan.csv"
+expect "a header and 100 steps" test "$(wc -l < "$work/scan.csv")" -eq 101
+check "detect on a 4 by 4 image" 0 $RUN "$STEG" detect --carrier "$work/tiny.bmp"
+check "detect on something that is not a bmp" 3 $RUN "$STEG" detect --carrier "$work/secret.bin"
+check "detect on a missing file" 2 $RUN "$STEG" detect --carrier "$work/no_such.bmp"
+check "detect needs --carrier" 1 $RUN "$STEG" detect --json
+check "detect refuses --text" 1 $RUN "$STEG" detect --carrier "$PHOTO" --text a
+check "--json only goes with detect" 1 $RUN "$STEG" capacity --carrier "$PHOTO" --json
+check "--scan to a folder that does not exist" 2 \
+    $RUN "$STEG" detect --carrier "$PHOTO" --scan "$work/nope/scan.csv"
 
 if [ "$failures" -ne 0 ]; then
     echo "$failures cli checks failed"

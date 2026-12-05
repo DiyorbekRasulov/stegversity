@@ -7,9 +7,11 @@
 #   make coverage     coverage build, runs the tests, prints line coverage
 #   make test         runs the criterion tests, then the cli checks in tests/cli_test.sh
 #   make memcheck     runs the tests under valgrind
-#   make fuzz         runs the libfuzzer harness for FUZZ_SECONDS, needs clang
+#   make fuzz         runs each libfuzzer harness for FUZZ_SECONDS, needs clang
 #   make wasm         builds the web page into build/web, needs emcc from emsdk
 #   make wasm-check   checks the wasm build gives byte identical images to the native one
+#   make eval         measures steg detect on 300 div2k photos, writes docs/DETECTION.md
+#                     needs network, imagemagick, python3 and matplotlib, takes minutes
 #   make clean        removes build/
 #
 # test can be pointed at another mode, for example make test BUILD_MODE=debug
@@ -54,6 +56,9 @@ LIBS = $(shell pkg-config --libs libsodium)
 endif
 endif
 
+# detect.c needs log, exp, sqrt and lgamma from the c maths library
+LIBS += -lm
+
 # each mode gets its own folder so a sanitizer object never ends up
 # linked into a release binary
 OUT = build/$(BUILD_MODE)
@@ -64,8 +69,8 @@ OBJS = $(SRCS:src/%.c=$(OUT)/%.o)
 # the tests link everything except main because criterion brings its own
 LIB_OBJS = $(filter-out $(OUT)/main.o,$(OBJS))
 
-# the fuzz harness has no main of its own and only builds with clang
-TEST_SRCS = $(filter-out tests/fuzz_decode.c,$(wildcard tests/*.c))
+# the fuzz harnesses have no main of their own and only build with clang
+TEST_SRCS = $(filter-out tests/fuzz_%.c,$(wildcard tests/*.c))
 TEST_OBJS = $(TEST_SRCS:tests/%.c=$(OUT)/tests/%.o)
 
 BIN = $(OUT)/steg
@@ -80,7 +85,7 @@ TOOL_OBJS = $(OUT)/tests/tools/make_bmp.o $(OUT)/tests/bmp_helper.o
 CRITERION_CFLAGS = $(shell pkg-config --cflags criterion 2>/dev/null)
 CRITERION_LIBS = $(shell pkg-config --libs criterion 2>/dev/null)
 
-.PHONY: all debug sanitize coverage test memcheck fuzz wasm wasm-check clean check-criterion check-emcc
+.PHONY: all debug sanitize coverage test memcheck fuzz wasm wasm-check clean check-criterion check-emcc eval
 
 all: $(BIN)
 
@@ -126,26 +131,47 @@ memcheck:
 	RUN="valgrind -q --leak-check=full --errors-for-leak-kinds=definite --error-exitcode=99" \
 	    sh tests/cli_test.sh build/debug/steg build/debug/make_bmp
 
-# the fuzzer is built in one step straight from the sources, with its
-# own flags, so it never mixes with the gcc objects of the other modes
+# the fuzzers are built in one step straight from the sources, with
+# their own flags, so they never mix with the gcc objects of the other
+# modes, make fuzz runs each harness for FUZZ_SECONDS, one after the
+# other, each with its own corpus so neither inherits the other's inputs
 FUZZ_SECONDS ?= 60
 FUZZ_FLAGS = -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all
-FUZZ_BIN = build/fuzz/fuzz_decode
+FUZZ_HARNESSES = decode detect
+FUZZ_BINS = $(FUZZ_HARNESSES:%=build/fuzz/fuzz_%)
 
-fuzz: $(FUZZ_BIN) build/release/steg
-	mkdir -p build/fuzz/corpus
-	cp tests/fixtures/*.bmp build/fuzz/corpus/
-	./build/release/steg encode --carrier tests/fixtures/normal.bmp \
-	    --text "a seed with something hidden in it" --output build/fuzz/corpus/encoded.bmp
-	./$(FUZZ_BIN) -max_total_time=$(FUZZ_SECONDS) -print_final_stats=1 \
-	    -artifact_prefix=build/fuzz/ build/fuzz/corpus
+fuzz: $(FUZZ_BINS) build/release/steg
+	# photo.bmp is left out, at 196 kb it would make libfuzzer try inputs
+	# that large and run far fewer of them, the small fixtures reach the
+	# same code
+	for harness in $(FUZZ_HARNESSES); do \
+	    mkdir -p build/fuzz/corpus_$$harness && \
+	    cp tests/fixtures/normal.bmp tests/fixtures/top_down.bmp tests/fixtures/v5_icc.bmp \
+	        build/fuzz/corpus_$$harness/ && \
+	    ./build/release/steg encode --carrier tests/fixtures/normal.bmp \
+	        --text "a seed with something hidden in it" \
+	        --output build/fuzz/corpus_$$harness/encoded.bmp || exit 1; \
+	done
+	./build/fuzz/fuzz_decode -max_total_time=$(FUZZ_SECONDS) -print_final_stats=1 \
+	    -artifact_prefix=build/fuzz/ build/fuzz/corpus_decode
+	./build/fuzz/fuzz_detect -max_total_time=$(FUZZ_SECONDS) -print_final_stats=1 \
+	    -artifact_prefix=build/fuzz/detect- build/fuzz/corpus_detect
 
-$(FUZZ_BIN): $(filter-out src/main.c,$(SRCS)) tests/fuzz_decode.c
+build/fuzz/fuzz_%: $(filter-out src/main.c,$(SRCS)) tests/fuzz_%.c
 	@command -v clang >/dev/null || { \
 	    echo "error: make fuzz needs clang, on ubuntu run: sudo apt install clang libclang-rt-18-dev" >&2; \
 	    exit 1; }
 	@mkdir -p $(dir $@)
-	clang -D_GNU_SOURCE $(WARNINGS) $(FUZZ_FLAGS) -Isrc -o $@ $^
+	clang -D_GNU_SOURCE $(WARNINGS) $(FUZZ_FLAGS) -Isrc -o $@ $^ -lm
+
+# not part of make test, it downloads about 3.5 gb the first time and
+# runs steg encode and detect about 3300 times, COVERS can point the
+# download somewhere with more room
+COVERS ?= build/eval/covers
+
+eval: $(BIN)
+	sh eval/fetch_covers.sh $(COVERS)
+	python3 eval/run_eval.py --steg $(BIN) --covers $(COVERS)
 
 # the web page links the same sources as the cli, minus main.c, plus
 # web/wasm_api.c, which is the only thing javascript calls, and

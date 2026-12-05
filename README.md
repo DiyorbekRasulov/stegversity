@@ -37,7 +37,7 @@ build/release/steg decode --carrier note.bmp
 
 `decode` prints a message to stdout exactly as it was hidden. A hidden file is written under its stored name in the current folder, unless you pass `--output path`.
 
-The exit code says what went wrong: 1 bad arguments, 2 file error, 3 not a format this tool understands, 4 carrier too small, 5 wrong password, damaged encrypted data or no encryption in this build, 6 out of memory, 7 the hidden data is damaged.
+The exit code says what went wrong: 1 bad arguments, 2 file error, 3 not a format this tool understands, 4 carrier too small, 5 wrong password, damaged encrypted data or no encryption in this build, 6 out of memory, 7 the hidden data is damaged, 8 `detect` found signs of hidden data.
 
 ## Encryption
 
@@ -77,6 +77,43 @@ build/release/steg diff --original carrier.bmp --encoded secret.bmp --map change
 For the picture at the top, with the 6000 bytes in a file called `s.bin`, this printed 48216 bits written, which is (22 + 5 + 6000) times 8 for the header, the name and the data. It also printed 24076 of the 180000 pixel bytes changed (13.37%), with a max delta of 1 and no padding touched. That count changes from run to run because the data is random. About half the written bits change nothing, because the low bit of that byte already matched the bit being hidden.
 
 The map also shows why this simple version is easy to catch. The data fills rows in order from the start of the pixel array, which in a normal BMP is the bottom row of the picture, and stops dead where the payload ends. Noise in the low bits that is random up to one row and perfectly smooth after it is exactly what statistical tests look for.
+
+## Detecting it
+
+`steg detect` is the other side: it looks at any 24 bit BMP, made by this tool or not, and estimates whether its low bits hold data and how much.
+
+```
+build/release/steg detect --carrier suspect.bmp
+build/release/steg detect --carrier suspect.bmp --json
+build/release/steg detect --carrier suspect.bmp --scan scan.csv
+```
+
+It runs three tests, all in `src/detect.c`:
+
+- **Signature.** It reads the first 22 bytes of low bits and checks for a valid `STEG` header. This finds every image this tool writes, encrypted or not, because the header is stored in plaintext. Only this tool's own output, though.
+- **Chi-square** (Westfeld and Pfitzmann, 1999). Writing random bits into the low bits moves a value only within its pair, 2k and 2k+1, so the counts of the two even out. The test measures how even they are and turns that into a p value with the chi-square distribution, which I compute with my own incomplete gamma function (series and continued fraction), checked against SciPy to 1e-10. A p near 1 means the pairs look evened out. `--scan` writes the p of the first 1%, 2%, ... 100% of the samples to a CSV. With sequential embedding, p stays high while the prefix is inside the message and falls after it, which gives a length estimate.
+- **RS analysis** (Fridrich, Goljan and Du, 2001). It splits each colour channel into groups of 4 neighbouring pixels and checks whether flipping some low bits makes each group noisier or smoother. Those counts change in a predictable way as more low bits are replaced, and solving a quadratic gives an estimate of the fraction replaced, per channel and for all three together. I checked my C against a separate NumPy version of the same method on four photos, and every per channel rate matched to four decimal places.
+
+On `tests/fixtures/photo.bmp`, a 256 by 256 crop of a public domain NASA photo, with 6000 random bytes hidden, the output was:
+
+```
+samples           196608 pixel bytes
+signature         a valid steg header, 6027 hidden bytes
+chi-square        p 0.5098 over 128 value pairs
+prefix scan       looks embedded for the first 97% of samples, about 23838 bytes
+rs rate           blue 0.252 green 0.311 red 0.234, combined 0.265
+verdict           evidence of hidden data, a steg header is in the low bits
+```
+
+6027 bytes is 24.5% of the low bits, and RS said 26.5%. On this picture the prefix scan overshoots badly: the clean part's value pairs are only slightly uneven, so the p value takes most of the rest of the picture to fall below 0.5.
+
+One picture does not say how often each test works, so `make eval` measures them on 300 photos from the DIV2K dataset, with thresholds picked on half of them and results reported on the other half. The full write-up is in [docs/DETECTION.md](docs/DETECTION.md). The short version:
+
+- The signature check catches every image this tool writes, encrypted or not, with no false positives, because the header is plaintext.
+- Without it, the best test is the prefix scan. With the threshold set to flag 5% of clean photos, it caught 99.3% of photos carrying 50% of capacity, 48.7% at 25% and 6.7% at 5%, so small payloads are close to invisible to it.
+- RS ranks images well but is thrown off by a few heavily textured clean photos, one of which read 2.05. At the same 5% false positive rate it caught 92.7% at 50% and 7.3% at 5%.
+
+The verdict uses the thresholds from that run: chi-square p of at least 0.95, a prefix scan past 36%, or an RS estimate above 0.30. Together they flagged 8.7% of the clean photos they were scored on. Exit code 8 means evidence, 0 means none. RS cannot give an estimate when close to 100% of the low bits were replaced, because the quadratic flattens out there. Chi-square is the test that catches those images.
 
 ## Payload format
 
@@ -130,16 +167,16 @@ make test
 make sanitize
 ```
 
-`make test` runs 80 Criterion unit tests (69 in a build without libsodium) and then `tests/cli_test.sh`, which drives the real binary through encode, decode, capacity, diff and encryption and checks every exit code. One unit test checks that reading past the end of an image aborts, so a line saying `Assertion ... failed` in the output is expected.
+`make test` runs 98 Criterion unit tests (87 in a build without libsodium) and then `tests/cli_test.sh`, which drives the real binary through encode, decode, capacity, diff, detect and encryption and checks every exit code. One unit test checks that reading past the end of an image aborts, so a line saying `Assertion ... failed` in the output is expected.
 
-`make sanitize` runs all of that under AddressSanitizer and UndefinedBehaviorSanitizer, and `make memcheck` runs it under Valgrind. `make coverage` prints line coverage, which is 84.08% of the 1011 lines in `src/`. Most of what is missing is error handling for things that are hard to cause in a test, like a failed write or the terminal prompt.
+`make sanitize` runs all of that under AddressSanitizer and UndefinedBehaviorSanitizer, and `make memcheck` runs it under Valgrind. `make coverage` prints line coverage, which is 85.57% of the 1393 lines in `src/`. Most of what is missing is error handling for things that are hard to cause in a test, like a failed write or the terminal prompt.
 
 ```
 sudo apt install clang libclang-rt-18-dev
 make fuzz
 ```
 
-`make fuzz` runs a libFuzzer harness (`tests/fuzz_decode.c`) that feeds random bytes to the parser and the whole decode path, for 60 seconds or as long as `FUZZ_SECONDS` says.
+`make fuzz` runs two libFuzzer harnesses, each for 60 seconds or as long as `FUZZ_SECONDS` says. `tests/fuzz_decode.c` feeds random bytes to the parser and the whole decode path, and `tests/fuzz_detect.c` feeds them to the parser and every detector. They are separate because detect reads every pixel several times, and sharing one harness would cut the decode fuzzer's speed to a small fraction of what it gets alone.
 
 GitHub Actions runs every one of these on each push and pull request, and builds and tests once more without libsodium, see `.github/workflows/ci.yml`.
 
@@ -149,7 +186,7 @@ The browser version needs [emsdk](https://emscripten.org/docs/getting_started/do
 
 - Every header field, in the BMP and in the payload header, is checked before it is used to size an allocation or index into a buffer. The payload length is checked against what the image can hold before anything is allocated.
 - The stored filename is never trusted. Without `--output`, decode refuses names like `../evil`, `.` or anything with a slash or a control character, and will not overwrite a file that already exists.
-- LSB embedding is detectable. Plain sequential LSB like this does not hide that a message exists, it only hides it from someone who is not looking. Statistical tests such as chi square can spot it.
+- LSB embedding is detectable. Plain sequential LSB like this does not hide that a message exists, it only hides it from someone who is not looking. `steg detect` above is the attack, and the plaintext header alone gives every image away.
 - Without `--encrypt`, anyone who runs this tool on the image gets the data.
 - Encryption hides what the message says, not that there is one. The changed low bits are still there for a statistical test to find, and the stored length shows roughly how big the message is. The stored filename and the payload type are authenticated but not encrypted, so anyone who reads the header sees the original name, for example `notes.pdf`.
 - A weak password can still be guessed. Argon2id makes each guess slow and memory hungry, it does not make a short password safe.
@@ -168,12 +205,14 @@ src/crypto.c    the libsodium calls, key derivation, encryption and wiping keys
 src/encode.c    writes bits into the low bit of each pixel byte
 src/decode.c    reads them back
 src/diff.c      compares an original and an encoded image, makes the change map
+src/detect.c    steganalysis, the signature check, chi-square with its prefix scan, and RS
+eval/           make eval, downloads the covers, runs encode and detect, writes DETECTION.md
 src/fileio.c    reading and writing whole files
 src/utils.c     little endian helpers, CRC32, bit helpers
 src/status.c    the status codes and their messages
 web/            wasm_api.c, the page and its script
-tests/          unit tests, the cli test script, fixtures and the fuzz harness
-docs/           FORMAT.md and the pictures above
+tests/          unit tests, the cli test script, fixtures and the fuzz harnesses
+docs/           FORMAT.md, DETECTION.md and the pictures above
 ```
 
 ## License

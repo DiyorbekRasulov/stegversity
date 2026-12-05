@@ -10,6 +10,10 @@
 # v5_icc.bmp     pillow pixels, 124 byte v5 header and a real srgb icc
 #                profile stored after the pixel array, which is where the
 #                v5 header says profiles may live
+# photo.bmp      a 256 x 256 crop of the astronaut picture that ships
+#                with scikit-image (a nasa photo, public domain), the
+#                detect tests need real photo noise, which a gradient
+#                does not have, written by pillow like normal.bmp
 #
 # pillow cannot write the last two on its own, so their headers are
 # packed with struct following the microsoft bitmap documentation
@@ -85,8 +89,17 @@ def write_v5_icc(path):
         out.write(header + info + pixels + profile)
 
 
+def write_photo(path):
+    # only needed for photo.bmp, so the other three still build without it
+    from skimage import data
+
+    crop = Image.fromarray(data.astronaut()).convert("RGB").crop((0, 256, 256, 512))
+    crop.save(path, format="BMP")
+
+
 def main():
     picture(61, 40).save(os.path.join(HERE, "normal.bmp"), format="BMP")
+    write_photo(os.path.join(HERE, "photo.bmp"))
     write_top_down(os.path.join(HERE, "top_down.bmp"))
     write_v5_icc(os.path.join(HERE, "v5_icc.bmp"))
 
