@@ -121,6 +121,140 @@ StegStatus crypto_open(const char *password,
     return status;
 }
 
+StegStatus crypto_random(uint8_t *buffer, size_t size)
+{
+    if (buffer == NULL || sodium_init() < 0)
+    {
+        return STEG_ERR_CRYPTO;
+    }
+
+    randombytes_buf(buffer, size);
+
+    return STEG_OK;
+}
+
+// the kdf context has to be exactly 8 characters, it names what the keys are for
+#define KEYED_CONTEXT "stegkey2"
+
+StegStatus crypto_derive_keys(const char *password,
+                              const uint8_t salt[CRYPTO_SALT_SIZE],
+                              CryptoKeys *out)
+{
+    if (password == NULL || salt == NULL || out == NULL)
+    {
+        return STEG_ERR_USAGE;
+    }
+
+    if (sodium_init() < 0)
+    {
+        return STEG_ERR_CRYPTO;
+    }
+
+    uint8_t master[crypto_kdf_KEYBYTES];
+
+    StegStatus status = derive_key(password, salt, master);
+
+    /* subkey 1 encrypts, subkey 2 picks positions, the same master key never does either */
+    if (status == STEG_OK &&
+        (crypto_kdf_derive_from_key(out->encryption, sizeof(out->encryption), 1, KEYED_CONTEXT,
+                                    master) != 0 ||
+         crypto_kdf_derive_from_key(out->position, sizeof(out->position), 2, KEYED_CONTEXT,
+                                    master) != 0))
+    {
+        status = STEG_ERR_CRYPTO;
+    }
+
+    sodium_memzero(master, sizeof(master));
+
+    if (status != STEG_OK)
+    {
+        sodium_memzero(out, sizeof(*out));
+    }
+
+    return status;
+}
+
+/* the counter goes in the first 8 bytes of the 24 byte nonce, the rest stay zero */
+static void counter_nonce(uint64_t counter, uint8_t nonce[crypto_aead_xchacha20poly1305_ietf_NPUBBYTES])
+{
+    memset(nonce, 0, crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
+
+    for (int i = 0; i < 8; i++)
+    {
+        nonce[i] = (uint8_t)(counter >> (8 * i));
+    }
+}
+
+StegStatus crypto_seal_with_key(const uint8_t key[CRYPTO_KEY_SIZE],
+                                uint64_t counter,
+                                const uint8_t *ad,
+                                size_t ad_size,
+                                const uint8_t *plain,
+                                size_t plain_size,
+                                uint8_t *out)
+{
+    if (key == NULL || out == NULL || (plain == NULL && plain_size > 0))
+    {
+        return STEG_ERR_USAGE;
+    }
+
+    uint8_t nonce[crypto_aead_xchacha20poly1305_ietf_NPUBBYTES];
+
+    counter_nonce(counter, nonce);
+
+    crypto_aead_xchacha20poly1305_ietf_encrypt(out, NULL, plain, plain_size, ad, ad_size, NULL,
+                                               nonce, key);
+
+    return STEG_OK;
+}
+
+StegStatus crypto_open_with_key(const uint8_t key[CRYPTO_KEY_SIZE],
+                                uint64_t counter,
+                                const uint8_t *ad,
+                                size_t ad_size,
+                                const uint8_t *stored,
+                                size_t stored_size,
+                                uint8_t *plain)
+{
+    if (key == NULL || stored == NULL || plain == NULL)
+    {
+        return STEG_ERR_USAGE;
+    }
+
+    if (stored_size < CRYPTO_TAG_SIZE)
+    {
+        return STEG_ERR_CRYPTO;
+    }
+
+    uint8_t nonce[crypto_aead_xchacha20poly1305_ietf_NPUBBYTES];
+
+    counter_nonce(counter, nonce);
+
+    if (crypto_aead_xchacha20poly1305_ietf_decrypt(plain, NULL, NULL, stored, stored_size, ad,
+                                                   ad_size, nonce, key) != 0)
+    {
+        return STEG_ERR_CRYPTO;
+    }
+
+    return STEG_OK;
+}
+
+uint64_t crypto_prf(const uint8_t key[CRYPTO_POSITION_KEY_SIZE], const uint8_t *data, size_t size)
+{
+    uint8_t hash[crypto_shorthash_siphash24_BYTES];
+
+    crypto_shorthash_siphash24(hash, data, size, key);
+
+    uint64_t value = 0;
+
+    for (int i = 0; i < 8; i++)
+    {
+        value |= (uint64_t)hash[i] << (8 * i);
+    }
+
+    return value;
+}
+
 void crypto_wipe(void *buffer, size_t size)
 {
     sodium_memzero(buffer, size);
@@ -165,6 +299,72 @@ StegStatus crypto_open(const char *password,
     (void)plain;
 
     return STEG_ERR_CRYPTO;
+}
+
+StegStatus crypto_random(uint8_t *buffer, size_t size)
+{
+    (void)buffer;
+    (void)size;
+
+    return STEG_ERR_CRYPTO;
+}
+
+StegStatus crypto_derive_keys(const char *password,
+                              const uint8_t salt[CRYPTO_SALT_SIZE],
+                              CryptoKeys *out)
+{
+    (void)password;
+    (void)salt;
+    (void)out;
+
+    return STEG_ERR_CRYPTO;
+}
+
+StegStatus crypto_seal_with_key(const uint8_t key[CRYPTO_KEY_SIZE],
+                                uint64_t counter,
+                                const uint8_t *ad,
+                                size_t ad_size,
+                                const uint8_t *plain,
+                                size_t plain_size,
+                                uint8_t *out)
+{
+    (void)key;
+    (void)counter;
+    (void)ad;
+    (void)ad_size;
+    (void)plain;
+    (void)plain_size;
+    (void)out;
+
+    return STEG_ERR_CRYPTO;
+}
+
+StegStatus crypto_open_with_key(const uint8_t key[CRYPTO_KEY_SIZE],
+                                uint64_t counter,
+                                const uint8_t *ad,
+                                size_t ad_size,
+                                const uint8_t *stored,
+                                size_t stored_size,
+                                uint8_t *plain)
+{
+    (void)key;
+    (void)counter;
+    (void)ad;
+    (void)ad_size;
+    (void)stored;
+    (void)stored_size;
+    (void)plain;
+
+    return STEG_ERR_CRYPTO;
+}
+
+uint64_t crypto_prf(const uint8_t key[CRYPTO_POSITION_KEY_SIZE], const uint8_t *data, size_t size)
+{
+    (void)key;
+    (void)data;
+    (void)size;
+
+    return 0;
 }
 
 /* volatile stops the compiler deciding the writes are pointless and dropping them */

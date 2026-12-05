@@ -2,10 +2,15 @@
 #
 # measures how well steg detect works
 #
-# for every cover in the covers folder it hides random bytes at 0, 5,
-# 10, 25, 50 and 100 percent of capacity with steg encode, runs steg
-# detect --json on each result, and writes one line per run to
-# eval/results.csv
+# for every cover in the covers folder it hides random bytes at 5, 10,
+# 25, 50 and 100 percent of capacity twice, once with a plain steg encode
+# (sequential) and once with steg encode --encrypt (keyed), runs steg
+# detect --json on each result and on the clean cover, and writes one
+# line per run to eval/results.csv
+#
+# the payload bytes are seeded so a rerun hides the same bytes, keyed
+# mode draws a fresh salt every encode, so its bit positions, and with
+# them its numbers, move a little from one run to the next
 #
 # then it scores each detector:
 #   auc         area under the roc curve, clean against stego
@@ -38,6 +43,9 @@ import sys
 import tempfile
 
 RATES = [0.0, 0.05, 0.10, 0.25, 0.50, 1.00]
+METHODS = ["sequential", "keyed"]
+PASSWORD = "evaluation password"
+
 DETECTORS = ["signature", "chi", "scan", "rs"]
 NAMES = {
     "signature": "signature",
@@ -80,8 +88,8 @@ def percentile(values, q):
     return ordered[min(len(ordered) - 1, int(q * (len(ordered) - 1) + 0.5))]
 
 
-def run(args, check=True):
-    result = subprocess.run(args, capture_output=True, text=True)
+def run(args, check=True, stdin=None):
+    result = subprocess.run(args, capture_output=True, text=True, input=stdin)
     if check and result.returncode not in (0, 8):
         raise RuntimeError(f"{' '.join(args)} exited {result.returncode}: {result.stderr.strip()}")
     return result
@@ -91,32 +99,57 @@ def detect(steg, path):
     return json.loads(run([steg, "detect", "--carrier", path, "--json"]).stdout)
 
 
+def capacity_of(steg, cover, method):
+    extra = ["--encrypt"] if method == "keyed" else []
+    return int(run([steg, "capacity", "--carrier", cover, "--file", PAYLOAD_NAME] + extra).stdout)
+
+
+def encode(steg, cover, payload, target, method):
+    if method == "keyed":
+        run([steg, "encode", "--carrier", cover, "--file", payload, "--output", target,
+             "--encrypt", "--password-stdin"], stdin=PASSWORD + "\n")
+    else:
+        run([steg, "encode", "--carrier", cover, "--file", payload, "--output", target])
+
+
+def hidden_bytes(method, size):
+    # everything written, header and name included, so true_rate is the share of low bits used
+    body = 22 + len(PAYLOAD_NAME) + size
+    if method == "keyed":
+        # salt, length block and body tag
+        return 16 + 24 + body + 16
+    return body
+
+
 def one_cover(steg, cover, index, work):
     # every payload comes from a seed made of the cover's position and
-    # the rate, so a rerun hides exactly the same bytes
-    capacity = int(run([steg, "capacity", "--carrier", cover, "--file", PAYLOAD_NAME]).stdout)
+    # the rate, so a rerun hides exactly the same bytes, both methods hide
+    # the same bytes at the same rate since their capacities are equal
     rows = []
+    runs = [("clean", 0.0)] + [(m, r) for m in METHODS for r in RATES[1:]]
+    capacities = {m: capacity_of(steg, cover, m) for m in METHODS}
 
-    for rate in RATES:
-        if rate == 0.0:
+    for method, rate in runs:
+        if method == "clean":
             target = cover
             hidden = 0
         else:
-            size = int(rate * capacity)
-            payload_dir = os.path.join(work, f"{index}_{rate}")
+            size = int(rate * capacities[method])
+            payload_dir = os.path.join(work, f"{index}_{method}_{rate}")
             os.makedirs(payload_dir)
             payload = os.path.join(payload_dir, PAYLOAD_NAME)
             with open(payload, "wb") as out:
                 out.write(random.Random(index * 1000 + int(rate * 100)).randbytes(size))
             target = os.path.join(payload_dir, "stego.bmp")
-            run([steg, "encode", "--carrier", cover, "--file", payload, "--output", target])
-            hidden = 22 + len(PAYLOAD_NAME) + size
+            encode(steg, cover, payload, target, method)
+            hidden = hidden_bytes(method, size)
 
         report = detect(steg, target)
         samples = report["samples"]
         rows.append({
             "cover": os.path.basename(cover),
             "index": index,
+            "method": method,
             "rate": rate,
             "true_rate": hidden * 8 / samples,
             "samples": samples,
@@ -164,7 +197,9 @@ def threshold_for(clean_scores):
     return ordered[max(k, 0)]
 
 
-def summarise(rows):
+def summarise(rows, method):
+    # the clean rows are shared, so both methods are scored against the same thresholds
+    rows = [r for r in rows if r["method"] in ("clean", method)]
     train = [r for r in rows if r["index"] % 2 == 0]
     test = [r for r in rows if r["index"] % 2 == 1]
     clean_train = [r for r in train if r["rate"] == 0.0]
@@ -216,11 +251,9 @@ def summarise(rows):
     return thresholds, fpr, table, bias
 
 
-def markdown(rows, thresholds, fpr, table, bias):
-    covers = len({r["cover"] for r in rows})
-    out = []
-    out.append(f"Measured on {covers} covers, {covers // 2 + covers % 2} used to pick thresholds "
-               f"and {covers // 2} to report on. Generated by `make eval`.")
+def method_tables(out, method, thresholds, fpr, table, bias):
+    label = {"sequential": "sequential, plain encode", "keyed": "keyed, encode --encrypt"}[method]
+    out.append(f"### {label}")
     out.append("")
     out.append("**ROC AUC, clean against stego, report half**")
     out.append("")
@@ -259,6 +292,39 @@ def markdown(rows, thresholds, fpr, table, bias):
         out.append(f"| {line['rate']:.0%} | {line['rs_mae']:.3f} | {line['rs_median']:.3f} | {line['rs_missing']} "
                    f"| {line['scan_mae']:.3f} | {line['scan_median']:.3f} |")
     out.append("")
+
+
+def markdown(rows, results):
+    covers = len({r["cover"] for r in rows})
+    out = []
+    out.append(f"Measured on {covers} covers, {covers // 2 + covers % 2} used to pick thresholds "
+               f"and {covers // 2} to report on. Generated by `make eval`.")
+    out.append("")
+
+    seq = results["sequential"][2]
+    keyed = results["keyed"][2]
+    out.append("### before and after, the same covers and payloads")
+    out.append("")
+    out.append("TPR is at the 5% false positive threshold picked on the clean training half, "
+               "the verdict is the built in one without the signature check, scan error is the "
+               "median absolute error of the length estimate over all covers.")
+    out.append("")
+    out.append("| share of capacity | signature, seq | signature, keyed | scan TPR, seq | scan TPR, keyed "
+               "| scan error, seq | scan error, keyed | RS AUC, seq | RS AUC, keyed | RS TPR, seq | RS TPR, keyed "
+               "| verdict, seq | verdict, keyed |")
+    out.append("|---" * 13 + "|")
+    for a, b in zip(seq, keyed):
+        out.append(f"| {a['rate']:.0%} | {a['signature_tpr']:.1%} | {b['signature_tpr']:.1%} "
+                   f"| {a['scan_tpr']:.1%} | {b['scan_tpr']:.1%} "
+                   f"| {a['scan_median']:.3f} | {b['scan_median']:.3f} "
+                   f"| {a['rs_auc']:.3f} | {b['rs_auc']:.3f} | {a['rs_tpr']:.1%} | {b['rs_tpr']:.1%} "
+                   f"| {a['verdict_tpr']:.1%} | {b['verdict_tpr']:.1%} |")
+    out.append("")
+
+    for method in METHODS:
+        method_tables(out, method, *results[method])
+
+    bias = results["sequential"][3]
     out.append(f"**RS on the {bias['count']} clean covers**: median {bias['rs_median']:+.3f}, "
                f"mean {bias['rs_mean']:+.3f}, 95th percentile {bias['rs_p95']:+.3f}, "
                f"range {bias['rs_min']:+.3f} to {bias['rs_max']:+.3f}, "
@@ -268,15 +334,18 @@ def markdown(rows, thresholds, fpr, table, bias):
     return "\n".join(out)
 
 
-def charts(rows, table, steg, example_cover, docs):
+def charts(tables, steg, example_cover, docs):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    fig, ax = plt.subplots(figsize=(7, 4.2), dpi=120)
-    xs = [line["rate"] * 100 for line in table]
-    for d, style in zip(DETECTORS, ["-o", "-s", "-^", "-D"]):
-        ax.plot(xs, [line[d + "_auc"] for line in table], style, label=NAMES[d])
+    fig, ax = plt.subplots(figsize=(7, 5.2), dpi=120)
+    xs = [line["rate"] * 100 for line in tables["sequential"]]
+    for d, marker, colour in zip(DETECTORS, "os^D", ["C0", "C1", "C2", "C3"]):
+        ax.plot(xs, [line[d + "_auc"] for line in tables["sequential"]], "-" + marker, color=colour,
+                label=f"{NAMES[d]}, sequential")
+        ax.plot(xs, [line[d + "_auc"] for line in tables["keyed"]], "--" + marker, color=colour,
+                mfc="none", label=f"{NAMES[d]}, keyed")
     ax.axhline(0.5, color="grey", linewidth=0.8, linestyle=":")
     ax.set_xscale("log")
     ax.set_xticks(xs)
@@ -284,8 +353,9 @@ def charts(rows, table, steg, example_cover, docs):
     ax.set_ylim(0.4, 1.02)
     ax.set_xlabel("payload, share of capacity")
     ax.set_ylabel("ROC AUC on the report half")
-    ax.set_title("steg detect against sequential LSB replacement")
-    ax.legend(loc="lower right")
+    ax.set_title("steg detect against sequential and keyed LSB replacement")
+    # below the axes, inside it would hide the keyed lines that sit at 0.5
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.15), fontsize=8, ncol=2)
     ax.grid(alpha=0.3)
     fig.tight_layout()
     fig.savefig(os.path.join(docs, "detection.png"))
@@ -298,9 +368,13 @@ def charts(rows, table, steg, example_cover, docs):
         with open(payload, "wb") as out:
             out.write(random.Random(7).randbytes(size))
         stego = os.path.join(work, "stego.bmp")
-        run([steg, "encode", "--carrier", example_cover, "--file", payload, "--output", stego])
+        encode(steg, example_cover, payload, stego, "sequential")
+        keyed = os.path.join(work, "keyed.bmp")
+        encode(steg, example_cover, payload, keyed, "keyed")
         curves = {}
-        for label, path in [("clean", example_cover), (f"{SCAN_EXAMPLE_RATE:.0%} of capacity", stego)]:
+        for label, path in [("clean", example_cover),
+                            (f"sequential, {SCAN_EXAMPLE_RATE:.0%} of capacity", stego),
+                            (f"keyed, {SCAN_EXAMPLE_RATE:.0%} of capacity", keyed)]:
             csv_path = os.path.join(work, "scan.csv")
             run([steg, "detect", "--carrier", path, "--scan", csv_path])
             with open(csv_path) as f:
@@ -311,13 +385,14 @@ def charts(rows, table, steg, example_cover, docs):
     fig, ax = plt.subplots(figsize=(7, 3.6), dpi=120)
     for label, points in curves.items():
         ax.plot([x * 100 for x, p in points if p is not None], [p for x, p in points if p is not None], label=label)
-    ax.axvline(true_end * 100, color="black", linewidth=0.8, linestyle="--", label="where the message ends")
+    ax.axvline(true_end * 100, color="black", linewidth=0.8, linestyle="--",
+               label="where the sequential message ends")
     ax.axhline(0.5, color="grey", linewidth=0.8, linestyle=":")
     ax.set_xlabel("prefix of the pixel bytes, in embedding order (%)")
     ax.set_ylabel("chi-square p")
     ax.set_title(f"prefix scan of div2k {os.path.basename(example_cover)[:-4]}, the median error at "
                  f"{SCAN_EXAMPLE_RATE:.0%}")
-    ax.legend(loc="center right")
+    ax.legend(loc="center right", fontsize=8)
     ax.grid(alpha=0.3)
     fig.tight_layout()
     fig.savefig(os.path.join(docs, "scan.png"))
@@ -347,14 +422,15 @@ def main():
                 if done % 25 == 0:
                     print(f"{done} of {len(covers)} covers", file=sys.stderr)
 
-    rows.sort(key=lambda r: (r["index"], r["rate"]))
+    order = {"clean": 0, "sequential": 1, "keyed": 2}
+    rows.sort(key=lambda r: (r["index"], order[r["method"]], r["rate"]))
     with open(args.results, "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()), lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
 
-    thresholds, fpr, table, bias = summarise(rows)
-    text = markdown(rows, thresholds, fpr, table, bias)
+    results = {m: summarise(rows, m) for m in METHODS}
+    text = markdown(rows, results)
     print(text)
 
     doc = os.path.join(args.docs, "DETECTION.md")
@@ -370,10 +446,10 @@ def main():
     # the scan chart shows a typical cover, the one whose length estimate
     # at the example rate has the median error, not a hand picked one
     at_rate = sorted((abs(r["scan_fraction"] - r["true_rate"]), r["cover"])
-                     for r in rows if r["rate"] == SCAN_EXAMPLE_RATE)
+                     for r in rows if r["method"] == "sequential" and r["rate"] == SCAN_EXAMPLE_RATE)
     example = os.path.join(args.covers, at_rate[len(at_rate) // 2][1])
 
-    charts(rows, table, steg, example, args.docs)
+    charts({m: results[m][2] for m in METHODS}, steg, example, args.docs)
     print(f"wrote {args.results}, {doc}, docs/detection.png and docs/scan.png", file=sys.stderr)
 
 

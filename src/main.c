@@ -29,7 +29,7 @@ static void print_usage(FILE *out)
             "usage:\n"
             "  steg encode   --carrier image.bmp (--text message | --file secret) --output out.bmp\n"
             "                [--encrypt [--password-stdin]]\n"
-            "  steg decode   --carrier image.bmp [--output path] [--password-stdin]\n"
+            "  steg decode   --carrier image.bmp [--output path] [--encrypt [--password-stdin]]\n"
             "  steg capacity --carrier image.bmp [--file secret] [--encrypt]\n"
             "  steg diff     --original image.bmp --encoded out.bmp [--map change.bmp]\n"
             "  steg detect   --carrier image.bmp [--json] [--scan scan.csv]\n"
@@ -38,6 +38,7 @@ static void print_usage(FILE *out)
             "examples:\n"
             "  steg encode --carrier cat.bmp --file notes.pdf --output cat_secret.bmp\n"
             "  steg decode --carrier cat_secret.bmp\n"
+            "  steg decode --carrier note.bmp --encrypt\n"
             "  steg encode --carrier cat.bmp --text \"meet at noon\" --output note.bmp --encrypt\n"
             "  steg capacity --carrier cat.bmp --file notes.pdf\n"
             "  steg diff --original cat.bmp --encoded cat_secret.bmp --map change.bmp\n"
@@ -48,6 +49,9 @@ static void print_usage(FILE *out)
             "\n"
             "--encrypt asks for a password with echo turned off, --password-stdin\n"
             "reads it from the first line of stdin instead, for scripts\n"
+            "\n"
+            "an image encoded with --encrypt has no visible header, so decode has\n"
+            "to be told to use a password, without --encrypt it reports no data\n"
             "\n"
             "detect looks for signs of hidden data in any 24 bit bmp, not just\n"
             "ones this tool made, and exits 8 when it finds some\n"
@@ -446,10 +450,16 @@ cleanup:
 
 static int run_decode(const Options *options)
 {
-    if (options->text != NULL || options->file != NULL || options->encrypt)
+    if (options->text != NULL || options->file != NULL)
     {
-        fprintf(stderr, "steg: decode only takes --carrier, --output and --password-stdin\n");
+        fprintf(stderr, "steg: decode only takes --carrier, --output, --encrypt and --password-stdin\n");
         return STEG_ERR_USAGE;
+    }
+
+    if ((options->encrypt || options->password_stdin) && !crypto_available())
+    {
+        fprintf(stderr, "steg: this build cannot decrypt, install libsodium and rebuild\n");
+        return STEG_ERR_CRYPTO;
     }
 
     uint8_t *carrier = NULL;
@@ -470,12 +480,14 @@ static int run_decode(const Options *options)
     }
 
     /*
-     * without --password-stdin it tries a plain decode first, and only
-     * asks for a password once it knows the payload is encrypted
+     * with --encrypt or --password-stdin the password comes first, since
+     * a keyed image gives no sign it needs one, without either it tries
+     * a plain decode and only asks if it finds a version 1 encrypted header
      */
-    if (options->password_stdin)
+    if (options->encrypt || options->password_stdin)
     {
-        status = read_password(1, "", password, sizeof(password));
+        status = read_password(options->password_stdin, options->password_stdin ? "" : "password: ",
+                               password, sizeof(password));
 
         if (status != STEG_OK)
         {
@@ -507,7 +519,8 @@ static int run_decode(const Options *options)
     {
         if (crypto_available())
         {
-            fprintf(stderr, "steg: incorrect password or corrupted data\n");
+            // one message for all three, telling them apart would say whether data is there
+            fprintf(stderr, "steg: wrong password, damaged data, or nothing hidden\n");
         }
         else
         {

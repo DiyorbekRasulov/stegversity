@@ -23,7 +23,7 @@
  * bytes they already have
  */
 
-// salt, nonce and tag that encryption adds to the payload
+// salt, nonce and tag that version 1 encryption adds to the payload
 #define STEG_CRYPTO_OVERHEAD CRYPTO_OVERHEAD
 
 // what comes back out of a decode
@@ -43,8 +43,9 @@ typedef struct
 
 /*
  * exactly how many payload bytes fit in this image once the header
- * and a name of name_length bytes are in, minus the encryption
- * overhead when encrypted is nonzero
+ * and a name of name_length bytes are in, with encrypted nonzero it is
+ * the keyed mode capacity instead, which also takes off the salt, the
+ * length block and the tags
  *
  * returns 0 if not even the header fits
  */
@@ -66,8 +67,12 @@ StegStatus steg_encode(const uint8_t *carrier,
                        size_t *out_image_size);
 
 /*
- * the same as steg_encode but the payload is encrypted with password
- * first, which costs STEG_CRYPTO_OVERHEAD bytes of capacity
+ * the same as steg_encode but in keyed mode, format version 2, the
+ * payload is sealed with a key derived from password and scattered in
+ * an order only that password reproduces, see keyed.h
+ *
+ * nothing readable is left in the image, not even the magic, and the
+ * capacity is steg_capacity with encrypted set
  *
  * returns STEG_ERR_CRYPTO on a build without libsodium
  */
@@ -82,6 +87,23 @@ StegStatus steg_encode_encrypted(const uint8_t *carrier,
                                  size_t *out_image_size);
 
 /*
+ * the version 1 encrypted layout, a plaintext header in front of the
+ * ciphertext, which is what --encrypt wrote before keyed mode
+ *
+ * the cli no longer calls it, it stays so the tests can make version 1
+ * encrypted images and prove the decoder still reads them
+ */
+StegStatus steg_encode_encrypted_v1(const uint8_t *carrier,
+                                    size_t carrier_size,
+                                    const uint8_t *payload,
+                                    size_t payload_size,
+                                    uint8_t payload_type,
+                                    const char *name,
+                                    const char *password,
+                                    uint8_t **out_image,
+                                    size_t *out_image_size);
+
+/*
  * pulls the hidden payload back out of a bmp
  *
  * nothing comes back unless the crc matches, and an encrypted payload
@@ -90,11 +112,14 @@ StegStatus steg_encode_encrypted(const uint8_t *carrier,
 StegStatus steg_decode(const uint8_t *carrier, size_t carrier_size, StegPayload *out);
 
 /*
- * the same as steg_decode but an encrypted payload is decrypted with
- * password, a payload that was never encrypted decodes as normal
+ * the same as steg_decode but with a password
  *
- * a wrong password, a changed ciphertext byte and a changed header
- * byte all give STEG_ERR_CRYPTO
+ * a plaintext version 1 header is used if there is one, encrypted or
+ * not, otherwise the image is read as keyed mode
+ *
+ * a wrong password, a changed byte anywhere in what was written, and an
+ * image with nothing hidden in it at all give STEG_ERR_CRYPTO, so none
+ * of them can be told apart
  */
 StegStatus steg_decode_encrypted(const uint8_t *carrier,
                                  size_t carrier_size,

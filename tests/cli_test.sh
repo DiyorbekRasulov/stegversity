@@ -17,7 +17,8 @@ MAKE_BMP="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
 RUN="${RUN:-}"
 
 # a real photo for detect, found next to this script
-PHOTO="$(cd "$(dirname "$0")" && pwd)/fixtures/photo.bmp"
+FIXTURES="$(cd "$(dirname "$0")" && pwd)/fixtures"
+PHOTO="$FIXTURES/photo.bmp"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -184,17 +185,34 @@ if "$STEG" --help | grep -q "this build has encryption"; then
 
     check_input "wrong password exits 5" 5 "hunter3" \
         $RUN "$STEG" decode --carrier "$work/sealed.bmp" --output "$work/nope.bin" --password-stdin
-    expect "with the password message" grep -q "incorrect password or corrupted data" "$work/stderr"
+    expect "with the password message" grep -q "wrong password, damaged data, or nothing hidden" "$work/stderr"
     expect "and writes nothing" test ! -e "$work/nope.bin"
+    cp "$work/stderr" "$work/wrong_password.txt"
 
-    # the first stored byte after the 22 byte header and 10 byte name
+    # a carrier with nothing in it has to answer exactly like a wrong password
+    check_input "nothing hidden with a password exits 5" 5 "hunter2" \
+        $RUN "$STEG" decode --carrier "$work/carrier.bmp" --output "$work/nope.bin" --password-stdin
+    expect "with the same message as a wrong password" cmp -s "$work/stderr" "$work/wrong_password.txt"
+
+    # keyed images keep the salt in the first 128 low bits, so this changes the key
     cp "$work/sealed.bmp" "$work/tampered.bmp"
-    flip_byte "$work/tampered.bmp" $((54 + (22 + 10) * 8 + 3)) 1
-    check_input "a changed salt byte exits 5" 5 "hunter2" \
+    flip_byte "$work/tampered.bmp" $((54 + 3)) 1
+    check_input "a changed salt bit exits 5" 5 "hunter2" \
         $RUN "$STEG" decode --carrier "$work/tampered.bmp" --output "$work/nope.bin" --password-stdin
 
-    check "no terminal and no --password-stdin" 1 \
+    check "without a password a keyed image reads as no data" 3 \
         $RUN "$STEG" decode --carrier "$work/sealed.bmp" --output "$work/nope.bin"
+    # the exit code depends on the statistics, only the signature line is checked
+    "$STEG" detect --carrier "$work/sealed.bmp" > "$work/detect_keyed.txt" 2>/dev/null
+    expect "detect finds no signature in a keyed image" \
+        grep -q "^signature         none$" "$work/detect_keyed.txt"
+    check "decode --encrypt with no terminal" 1 \
+        $RUN "$STEG" decode --carrier "$work/sealed.bmp" --output "$work/nope.bin" --encrypt
+
+    # written by --encrypt before keyed mode existed, it has to keep opening
+    check_input "a version 1 encrypted image still decodes" 0 "hunter2" \
+        $RUN "$STEG" decode --carrier "$FIXTURES/v1_encrypted.bmp" --password-stdin
+    expect "with its message" test "$(cat "$work/stdout")" = "written by version 1"
     check_input "an empty password is refused" 1 "" \
         $RUN "$STEG" encode --carrier "$work/carrier.bmp" --text a --output "$work/enc.bmp" \
         --encrypt --password-stdin
@@ -215,6 +233,8 @@ else
     expect "nothing written for --encrypt" test ! -e "$work/enc.bmp"
     check "an encrypted payload exits 5" 5 $RUN "$STEG" decode --carrier "$work/locked.bmp"
     expect "with the libsodium message" grep -q "rebuild with libsodium" "$work/stderr"
+    check "decode --encrypt refuses without libsodium" 5 \
+        $RUN "$STEG" decode --carrier "$work/locked.bmp" --encrypt
 fi
 
 # diff between the carrier and its encoded copy, the map has to be a bmp

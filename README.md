@@ -37,20 +37,28 @@ build/release/steg decode --carrier note.bmp
 
 `decode` prints a message to stdout exactly as it was hidden. A hidden file is written under its stored name in the current folder, unless you pass `--output path`.
 
-The exit code says what went wrong: 1 bad arguments, 2 file error, 3 not a format this tool understands, 4 carrier too small, 5 wrong password, damaged encrypted data or no encryption in this build, 6 out of memory, 7 the hidden data is damaged, 8 `detect` found signs of hidden data.
+The exit code says what went wrong: 1 bad arguments, 2 file error, 3 not a format this tool understands, 4 carrier too small, 5 wrong password, damaged encrypted data, nothing hidden under that password, or no encryption in this build, 6 out of memory, 7 the hidden data is damaged, 8 `detect` found signs of hidden data.
 
 ## Encryption
 
 ```
 build/release/steg encode --carrier carrier.bmp --file notes.pdf --output secret.bmp --encrypt
-build/release/steg decode --carrier secret.bmp
+build/release/steg decode --carrier secret.bmp --encrypt
 ```
 
-`--encrypt` asks for a password twice with echo turned off, and `decode` asks once when it finds an encrypted payload. For scripts, `--password-stdin` reads the password from the first line of stdin instead. It never comes from a command line argument, because anything in argv shows up in `ps` for every user on the machine and ends up in shell history.
+`--encrypt` asks for a password twice with echo turned off when encoding, and once when decoding. For scripts, `--password-stdin` reads the password from the first line of stdin instead. It never comes from a command line argument, because anything in argv shows up in `ps` for every user on the machine and ends up in shell history.
 
-I did not write any of the cryptography. It all comes from libsodium (`src/crypto.c`). The password goes through Argon2id with libsodium's interactive limits and a random 16 byte salt to make a key, and the payload is encrypted with XChaCha20-Poly1305 under a random 24 byte nonce. The 22 byte header and the filename are authenticated too, so changing the payload type or the name breaks decryption just like changing the ciphertext does. A wrong password and damaged data both give exit code 5 with `incorrect password or corrupted data`, since from the inside they look the same.
+`--encrypt` writes keyed mode (format version 2), which leaves nothing readable in the image without the password:
 
-Encryption costs 56 bytes of room (salt, nonce and tag), which `capacity --encrypt` takes off. It is only built in when `pkg-config` finds libsodium (`sudo apt install libsodium-dev`). Without it `--help` says so on its last line, `encode --encrypt` is refused rather than quietly storing plaintext, and an encrypted image exits with 5. The browser version is built without it.
+- The first 128 low bits hold a random 16 byte salt. Random bits look like any other low bit noise.
+- Argon2id (libsodium's interactive limits) turns the password and salt into a master key, and libsodium's KDF splits that into an encryption key and a separate position key.
+- Everything else, a sealed length block and then the usual 22 byte header, filename and payload, is encrypted with XChaCha20-Poly1305 and written in an order chosen by the position key. The order comes from a small Feistel network over the sample indices, so it costs no memory however big the image is, where shuffling an index array would take 288 MB for a 12 megapixel photo.
+
+So there is no `STEG` magic, no visible length and no visible filename, and the bits are spread across the whole image instead of filling it from the bottom. Because of that, `decode` cannot tell on its own that an image needs a password, which is why it takes `--encrypt` too. A wrong password, damaged data and an image with nothing in it all give exit code 5 with `wrong password, damaged data, or nothing hidden`, and the tests check those messages are byte for byte the same. Saying "no data here" for one and "wrong password" for the other would tell an attacker which images are worth guessing passwords on. [docs/FORMAT.md](docs/FORMAT.md) has the layout byte for byte, including why the two blocks can use fixed nonces 0 and 1 (the key is new for every encode, because the salt is).
+
+I did not write any of the cryptography. Argon2id, the KDF, SipHash for the Feistel rounds and the AEAD all come from libsodium (`src/crypto.c`). Images made with `--encrypt` before keyed mode existed (a plaintext header, then salt, nonce and ciphertext) still decode, and `tests/fixtures/v1_encrypted.bmp`, written by that older release, proves it.
+
+Keyed mode costs 56 bytes of room (salt, length block and tag), which `capacity --encrypt` takes off. It is only built in when `pkg-config` finds libsodium (`sudo apt install libsodium-dev`). Without it `--help` says so on its last line, `encode --encrypt` and `decode --encrypt` are refused rather than quietly storing plaintext, and an old encrypted image exits with 5. The browser version is built without it.
 
 ## How it works
 
@@ -90,7 +98,7 @@ build/release/steg detect --carrier suspect.bmp --scan scan.csv
 
 It runs three tests, all in `src/detect.c`:
 
-- **Signature.** It reads the first 22 bytes of low bits and checks for a valid `STEG` header. This finds every image this tool writes, encrypted or not, because the header is stored in plaintext. Only this tool's own output, though.
+- **Signature.** It reads the first 22 bytes of low bits and checks for a valid `STEG` header. This finds every image this tool writes without `--encrypt`, because that header is stored in plaintext. Only this tool's own output, though, and never keyed mode.
 - **Chi-square** (Westfeld and Pfitzmann, 1999). Writing random bits into the low bits moves a value only within its pair, 2k and 2k+1, so the counts of the two even out. The test measures how even they are and turns that into a p value with the chi-square distribution, which I compute with my own incomplete gamma function (series and continued fraction), checked against SciPy to 1e-10. A p near 1 means the pairs look evened out. `--scan` writes the p of the first 1%, 2%, ... 100% of the samples to a CSV. With sequential embedding, p stays high while the prefix is inside the message and falls after it, which gives a length estimate.
 - **RS analysis** (Fridrich, Goljan and Du, 2001). It splits each colour channel into groups of 4 neighbouring pixels and checks whether flipping some low bits makes each group noisier or smoother. Those counts change in a predictable way as more low bits are replaced, and solving a quadratic gives an estimate of the fraction replaced, per channel and for all three together. I checked my C against a separate NumPy version of the same method on four photos, and every per channel rate matched to four decimal places.
 
@@ -109,9 +117,11 @@ verdict           evidence of hidden data, a steg header is in the low bits
 
 One picture does not say how often each test works, so `make eval` measures them on 300 photos from the DIV2K dataset, with thresholds picked on half of them and results reported on the other half. The full write-up is in [docs/DETECTION.md](docs/DETECTION.md). The short version:
 
-- The signature check catches every image this tool writes, encrypted or not, with no false positives, because the header is plaintext.
+- The signature check catches every sequential image this tool writes, with no false positives, because the header is plaintext. It catches none of the keyed ones.
 - Without it, the best test is the prefix scan. With the threshold set to flag 5% of clean photos, it caught 99.3% of photos carrying 50% of capacity, 48.7% at 25% and 6.7% at 5%, so small payloads are close to invisible to it.
 - RS ranks images well but is thrown off by a few heavily textured clean photos, one of which read 2.05. At the same 5% false positive rate it caught 92.7% at 50% and 7.3% at 5%.
+
+Keyed mode was then measured on the same covers and payloads. It did what it was built for: the signature check went from 100% to 0%, and the prefix scan lost its length estimate (at 25% of capacity it caught 14.0% instead of 48.7%). RS did not get weaker. It is designed for randomly scattered LSB replacement, which is what keyed mode is, so at 50% of capacity it caught 100% of keyed images against 92.7% of sequential ones, and its median length error fell from 0.069 to 0.018. Scattering hides where the bits are, not that low bits were replaced. Changing how bits are written is the next step.
 
 The verdict uses the thresholds from that run: chi-square p of at least 0.95, a prefix scan past 36%, or an RS estimate above 0.30. Together they flagged 8.7% of the clean photos they were scored on. Exit code 8 means evidence, 0 means none. RS cannot give an estimate when close to 100% of the low bits were replaced, because the quadratic flattens out there. Chi-square is the test that catches those images.
 
@@ -167,16 +177,16 @@ make test
 make sanitize
 ```
 
-`make test` runs 98 Criterion unit tests (87 in a build without libsodium) and then `tests/cli_test.sh`, which drives the real binary through encode, decode, capacity, diff, detect and encryption and checks every exit code. One unit test checks that reading past the end of an image aborts, so a line saying `Assertion ... failed` in the output is expected.
+`make test` runs 116 Criterion unit tests (88 in a build without libsodium) and then `tests/cli_test.sh`, which drives the real binary through encode, decode, capacity, diff, detect and encryption and checks every exit code. One unit test checks that reading past the end of an image aborts, so a line saying `Assertion ... failed` in the output is expected.
 
-`make sanitize` runs all of that under AddressSanitizer and UndefinedBehaviorSanitizer, and `make memcheck` runs it under Valgrind. `make coverage` prints line coverage, which is 85.57% of the 1393 lines in `src/`. Most of what is missing is error handling for things that are hard to cause in a test, like a failed write or the terminal prompt.
+`make sanitize` runs all of that under AddressSanitizer and UndefinedBehaviorSanitizer, and `make memcheck` runs it under Valgrind. `make coverage` prints line coverage, which is 86.31% of the 1665 lines in `src/`. Most of what is missing is error handling for things that are hard to cause in a test, like a failed write or the terminal prompt.
 
 ```
 sudo apt install clang libclang-rt-18-dev
 make fuzz
 ```
 
-`make fuzz` runs two libFuzzer harnesses, each for 60 seconds or as long as `FUZZ_SECONDS` says. `tests/fuzz_decode.c` feeds random bytes to the parser and the whole decode path, and `tests/fuzz_detect.c` feeds them to the parser and every detector. They are separate because detect reads every pixel several times, and sharing one harness would cut the decode fuzzer's speed to a small fraction of what it gets alone.
+`make fuzz` runs three libFuzzer harnesses, each for 60 seconds or as long as `FUZZ_SECONDS` says. `tests/fuzz_decode.c` feeds random bytes to the parser and the whole decode path, and `tests/fuzz_detect.c` feeds them to the parser and every detector. They are separate because detect reads every pixel several times, and sharing one harness would cut the decode fuzzer's speed to a small fraction of what it gets alone. `tests/fuzz_keyed.c` runs keyed decode on each input with a fixed key pair, then embeds a message into it with the same keys and checks it reads back, so the body path is reached on every image shape the fuzzer finds. It uses fixed keys rather than a password because Argon2id is slow on purpose and would leave the fuzzer a few inputs a second.
 
 GitHub Actions runs every one of these on each push and pull request, and builds and tests once more without libsodium, see `.github/workflows/ci.yml`.
 
@@ -186,9 +196,10 @@ The browser version needs [emsdk](https://emscripten.org/docs/getting_started/do
 
 - Every header field, in the BMP and in the payload header, is checked before it is used to size an allocation or index into a buffer. The payload length is checked against what the image can hold before anything is allocated.
 - The stored filename is never trusted. Without `--output`, decode refuses names like `../evil`, `.` or anything with a slash or a control character, and will not overwrite a file that already exists.
-- LSB embedding is detectable. Plain sequential LSB like this does not hide that a message exists, it only hides it from someone who is not looking. `steg detect` above is the attack, and the plaintext header alone gives every image away.
+- LSB embedding is detectable. Plain sequential LSB like this does not hide that a message exists, it only hides it from someone who is not looking. `steg detect` above is the attack, and without `--encrypt` the plaintext header alone gives every image away.
 - Without `--encrypt`, anyone who runs this tool on the image gets the data.
-- Encryption hides what the message says, not that there is one. The changed low bits are still there for a statistical test to find, and the stored length shows roughly how big the message is. The stored filename and the payload type are authenticated but not encrypted, so anyone who reads the header sees the original name, for example `notes.pdf`.
+- `--encrypt` hides what the message says, how long it is, its filename, and that this tool made the image. It does not hide that low bits were replaced. RS finds keyed images at 50% of capacity as reliably as sequential ones, see [docs/DETECTION.md](docs/DETECTION.md). Small payloads are much harder to find.
+- Images encrypted before keyed mode still have a plaintext header with the length and the original filename, for example `notes.pdf`. Encoding them again with the current version fixes that.
 - A weak password can still be guessed. Argon2id makes each guess slow and memory hungry, it does not make a short password safe.
 - Only 24 bit uncompressed BMP is supported.
 - Anything that re-saves the image with compression or edits the pixels destroys the hidden data. Converting to JPEG and back will, cropping will, and so will most image editors.
@@ -202,6 +213,7 @@ src/steg.c      encode, decode and capacity, ties the other pieces together
 src/image.c     BMP parsing and writing, every header check lives here
 src/format.c    writes and validates the 22 byte payload header
 src/crypto.c    the libsodium calls, key derivation, encryption and wiping keys
+src/keyed.c     keyed mode, the salt, the feistel permutation and the sealed blocks
 src/encode.c    writes bits into the low bit of each pixel byte
 src/decode.c    reads them back
 src/diff.c      compares an original and an encoded image, makes the change map

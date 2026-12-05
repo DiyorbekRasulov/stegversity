@@ -22,6 +22,11 @@
 # this again gives a v5_icc.bmp with different profile bytes, the
 # tests only check sizes and pixels so that does not matter
 #
+# v1_encrypted.bmp is not made here, it is normal.bmp encoded with
+# --encrypt by the release before keyed mode (commit f4a4071), password
+# hunter2, text "written by version 1", so the decoder is tested against
+# a file the old code really wrote
+#
 # run with: python3 tests/fixtures/make_fixtures.py
 
 import os

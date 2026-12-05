@@ -4,6 +4,7 @@
 #include "crypto.h"
 #include "decode.h"
 #include "encode.h"
+#include "keyed.h"
 #include "steg.h"
 #include "utils.h"
 
@@ -21,14 +22,15 @@ size_t steg_capacity(const Image *image, size_t name_length, int encrypted)
         return 0;
     }
 
+    // encrypting means keyed mode now, which lays the image out differently
+    if (encrypted)
+    {
+        return keyed_capacity(image, name_length);
+    }
+
     /* every carrier byte holds one bit, so eight of them per payload byte */
     size_t total = image_usable_bytes(image) / 8;
     size_t overhead = (size_t)FORMAT_HEADER_SIZE + name_length;
-
-    if (encrypted)
-    {
-        overhead += STEG_CRYPTO_OVERHEAD;
-    }
 
     // compared first so the subtraction below can never wrap
     if (total < overhead)
@@ -57,6 +59,71 @@ static void build_ad(const uint8_t *head, size_t head_size, uint8_t *ad)
     memset(&ad[16], 0, 4);
 }
 
+typedef enum
+{
+    MODE_PLAIN,
+    MODE_V1_ENCRYPTED,
+    MODE_KEYED
+
+} EncodeMode;
+
+/*
+ * keyed mode, the payload goes behind an ordinary version 1 header with
+ * no flags set and that whole thing is what keyed.c seals and scatters
+ *
+ * the caller has already checked the payload fits
+ */
+static StegStatus embed_keyed(Image *image,
+                              const FormatHeader *header,
+                              const uint8_t *payload,
+                              size_t payload_size,
+                              const char *password)
+{
+    StegStatus status = STEG_OK;
+    CryptoKeys keys;
+    uint8_t salt[CRYPTO_SALT_SIZE];
+    uint8_t *inner = NULL;
+    size_t inner_size = 0;
+
+    memset(&keys, 0, sizeof(keys));
+
+    status = format_serialize(header, payload, payload_size, &inner, &inner_size);
+
+    if (status != STEG_OK)
+    {
+        goto cleanup;
+    }
+
+    /* a fresh salt means a fresh key for every encode, which is what makes the fixed nonces safe */
+    status = crypto_random(salt, sizeof(salt));
+
+    if (status != STEG_OK)
+    {
+        goto cleanup;
+    }
+
+    status = crypto_derive_keys(password, salt, &keys);
+
+    if (status != STEG_OK)
+    {
+        goto cleanup;
+    }
+
+    status = keyed_embed(image, salt, &keys, inner, inner_size);
+
+cleanup:
+    crypto_wipe(&keys, sizeof(keys));
+
+    if (inner != NULL)
+    {
+        crypto_wipe(inner, inner_size);
+    }
+
+    free(inner);
+
+    return status;
+}
+
 /* password is null for a plain encode */
 static StegStatus encode_payload(const uint8_t *carrier,
                                  size_t carrier_size,
@@ -65,6 +132,7 @@ static StegStatus encode_payload(const uint8_t *carrier,
                                  uint8_t payload_type,
                                  const char *name,
                                  const char *password,
+                                 EncodeMode mode,
                                  uint8_t **out_image,
                                  size_t *out_image_size)
 {
@@ -93,7 +161,7 @@ static StegStatus encode_payload(const uint8_t *carrier,
         return STEG_ERR_USAGE;
     }
 
-    int encrypted = password != NULL;
+    int encrypted = mode == MODE_V1_ENCRYPTED;
     StegStatus status = STEG_OK;
     Image *image = NULL;
     uint8_t *blob = NULL;
@@ -101,7 +169,12 @@ static StegStatus encode_payload(const uint8_t *carrier,
     uint8_t *stored = NULL;
     uint8_t ad[FORMAT_HEADER_SIZE + FORMAT_MAX_NAME];
 
-    if (encrypted && !crypto_available())
+    if ((mode == MODE_PLAIN) != (password == NULL))
+    {
+        return STEG_ERR_USAGE;
+    }
+
+    if (mode != MODE_PLAIN && !crypto_available())
     {
         return STEG_ERR_CRYPTO;
     }
@@ -120,10 +193,30 @@ static StegStatus encode_payload(const uint8_t *carrier,
      * the header has to fit on its own too, otherwise a capacity of 0
      * would let an empty payload through into an image too small for it
      */
+    size_t samples = image_usable_bytes(image);
     size_t needed = (size_t)FORMAT_HEADER_SIZE + name_length;
+    size_t capacity = 0;
 
-    if (image_usable_bytes(image) / 8 < needed ||
-        payload_size > steg_capacity(image, name_length, encrypted))
+    if (mode == MODE_KEYED)
+    {
+        needed += KEYED_LENGTH_BLOCK + CRYPTO_TAG_SIZE;
+        capacity = keyed_capacity(image, name_length);
+
+        // the salt samples come off the top before anything else is counted
+        samples = samples < KEYED_SALT_SAMPLES ? 0 : samples - KEYED_SALT_SAMPLES;
+    }
+    else
+    {
+        // version 1 encrypted is numerically the same as keyed, but it is worked out its own way
+        if (encrypted)
+        {
+            needed += STEG_CRYPTO_OVERHEAD;
+        }
+
+        capacity = samples / 8 < needed ? 0 : samples / 8 - needed;
+    }
+
+    if (samples / 8 < needed || payload_size > capacity)
     {
         status = STEG_ERR_CAPACITY;
         goto cleanup;
@@ -140,6 +233,18 @@ static StegStatus encode_payload(const uint8_t *carrier,
     if (name_length > 0)
     {
         memcpy(header.name, name, name_length);
+    }
+
+    if (mode == MODE_KEYED)
+    {
+        status = embed_keyed(image, &header, payload, payload_size, password);
+
+        if (status == STEG_OK)
+        {
+            status = bmp_serialize(image, out_image, out_image_size);
+        }
+
+        goto cleanup;
     }
 
     if (encrypted)
@@ -218,7 +323,7 @@ StegStatus steg_encode(const uint8_t *carrier,
                        size_t *out_image_size)
 {
     return encode_payload(carrier, carrier_size, payload, payload_size, payload_type,
-                          name, NULL, out_image, out_image_size);
+                          name, NULL, MODE_PLAIN, out_image, out_image_size);
 }
 
 StegStatus steg_encode_encrypted(const uint8_t *carrier,
@@ -237,7 +342,123 @@ StegStatus steg_encode_encrypted(const uint8_t *carrier,
     }
 
     return encode_payload(carrier, carrier_size, payload, payload_size, payload_type,
-                          name, password, out_image, out_image_size);
+                          name, password, MODE_KEYED, out_image, out_image_size);
+}
+
+StegStatus steg_encode_encrypted_v1(const uint8_t *carrier,
+                                    size_t carrier_size,
+                                    const uint8_t *payload,
+                                    size_t payload_size,
+                                    uint8_t payload_type,
+                                    const char *name,
+                                    const char *password,
+                                    uint8_t **out_image,
+                                    size_t *out_image_size)
+{
+    if (password == NULL)
+    {
+        return STEG_ERR_USAGE;
+    }
+
+    return encode_payload(carrier, carrier_size, payload, payload_size, payload_type,
+                          name, password, MODE_V1_ENCRYPTED, out_image, out_image_size);
+}
+
+/*
+ * the keyed path, taken when there is a password and no plaintext header
+ *
+ * from here on every failure that is not running out of memory is
+ * STEG_ERR_CRYPTO, an image with nothing in it has to look exactly like
+ * a wrong password, otherwise the decoder itself would tell an attacker
+ * which images are worth a dictionary attack
+ */
+static StegStatus decode_keyed(const Image *image, const char *password, StegPayload *out)
+{
+    StegStatus status = STEG_OK;
+    CryptoKeys keys;
+    uint8_t salt[CRYPTO_SALT_SIZE];
+    uint8_t *inner = NULL;
+    size_t inner_size = 0;
+    uint8_t *data = NULL;
+
+    memset(&keys, 0, sizeof(keys));
+
+    // an image too small for the salt still has to answer like a wrong password
+    if (image_usable_bytes(image) < KEYED_SALT_SAMPLES)
+    {
+        return STEG_ERR_CRYPTO;
+    }
+
+    status = keyed_read_salt(image, salt);
+
+    if (status == STEG_OK)
+    {
+        status = crypto_derive_keys(password, salt, &keys);
+    }
+
+    if (status == STEG_OK)
+    {
+        status = keyed_extract(image, &keys, &inner, &inner_size);
+    }
+
+    if (status != STEG_OK)
+    {
+        goto cleanup;
+    }
+
+    FormatHeader header;
+
+    /*
+     * the body passed its tag, so these checks only catch a writer that
+     * got the inner header wrong, they still run so a bug there cannot
+     * turn into a read past the end of inner
+     */
+    if (format_parse_header(inner, inner_size, inner_size, &header) != STEG_OK ||
+        header.flags != 0 ||
+        (uint64_t)inner_size - FORMAT_HEADER_SIZE - header.name_length != header.payload_length)
+    {
+        status = STEG_ERR_CRYPTO;
+        goto cleanup;
+    }
+
+    size_t size = (size_t)header.payload_length;
+    const uint8_t *body = &inner[FORMAT_HEADER_SIZE + header.name_length];
+
+    if (crc32_compute(body, size) != header.crc)
+    {
+        status = STEG_ERR_CRYPTO;
+        goto cleanup;
+    }
+
+    /* one extra byte so an empty payload still gets a real pointer */
+    data = malloc(size + 1);
+
+    if (data == NULL)
+    {
+        status = STEG_ERR_MEMORY;
+        goto cleanup;
+    }
+
+    memcpy(data, body, size);
+    memcpy(out->name, &inner[FORMAT_HEADER_SIZE], header.name_length);
+    out->name[header.name_length] = '\0';
+
+    out->payload_type = header.payload_type;
+    out->name_length = header.name_length;
+    out->data = data;
+    out->size = size;
+
+cleanup:
+    crypto_wipe(&keys, sizeof(keys));
+
+    if (inner != NULL)
+    {
+        crypto_wipe(inner, inner_size);
+    }
+
+    free(inner);
+
+    return status;
 }
 
 /* password is null when the caller has none, an encrypted payload is then refused */
@@ -266,26 +487,32 @@ static StegStatus decode_payload(const uint8_t *carrier,
     }
 
     size_t total = image_usable_bytes(image) / 8;
-
-    // too small to even hold a header, so nothing can be hidden in it
-    if (total < FORMAT_HEADER_SIZE)
-    {
-        status = STEG_ERR_FORMAT;
-        goto cleanup;
-    }
-
     uint8_t fixed[FORMAT_HEADER_SIZE];
     FormatHeader header;
 
-    status = decode_bytes(image, 0, FORMAT_HEADER_SIZE, fixed);
+    // too small to even hold a header, so nothing version 1 can be hidden in it
+    status = total < FORMAT_HEADER_SIZE ? STEG_ERR_FORMAT : STEG_OK;
 
-    if (status != STEG_OK)
+    if (status == STEG_OK)
     {
-        goto cleanup;
+        status = decode_bytes(image, 0, FORMAT_HEADER_SIZE, fixed);
     }
 
     /* the length gets checked against total in here, before any malloc */
-    status = format_parse_header(fixed, sizeof(fixed), total, &header);
+    if (status == STEG_OK)
+    {
+        status = format_parse_header(fixed, sizeof(fixed), total, &header);
+    }
+
+    /*
+     * no plaintext header, so with a password this is either a keyed
+     * image or nothing at all, and only the keyed path can say which
+     */
+    if (status == STEG_ERR_FORMAT && password != NULL && crypto_available())
+    {
+        status = decode_keyed(image, password, out);
+        goto cleanup;
+    }
 
     if (status != STEG_OK)
     {

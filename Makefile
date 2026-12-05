@@ -51,7 +51,8 @@ LDFLAGS = $(MODE_FLAGS)
 # when switching between the two since the objects share a folder
 ifeq ($(NO_SODIUM),)
 ifeq ($(shell pkg-config --exists libsodium 2>/dev/null && echo yes),yes)
-CPPFLAGS += -DHAVE_SODIUM $(shell pkg-config --cflags libsodium)
+SODIUM_CPPFLAGS = -DHAVE_SODIUM $(shell pkg-config --cflags libsodium)
+CPPFLAGS += $(SODIUM_CPPFLAGS)
 LIBS = $(shell pkg-config --libs libsodium)
 endif
 endif
@@ -137,7 +138,7 @@ memcheck:
 # other, each with its own corpus so neither inherits the other's inputs
 FUZZ_SECONDS ?= 60
 FUZZ_FLAGS = -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all
-FUZZ_HARNESSES = decode detect
+FUZZ_HARNESSES = decode detect keyed
 FUZZ_BINS = $(FUZZ_HARNESSES:%=build/fuzz/fuzz_%)
 
 fuzz: $(FUZZ_BINS) build/release/steg
@@ -156,16 +157,18 @@ fuzz: $(FUZZ_BINS) build/release/steg
 	    -artifact_prefix=build/fuzz/ build/fuzz/corpus_decode
 	./build/fuzz/fuzz_detect -max_total_time=$(FUZZ_SECONDS) -print_final_stats=1 \
 	    -artifact_prefix=build/fuzz/detect- build/fuzz/corpus_detect
+	./build/fuzz/fuzz_keyed -max_total_time=$(FUZZ_SECONDS) -print_final_stats=1 \
+	    -artifact_prefix=build/fuzz/keyed- build/fuzz/corpus_keyed
 
 build/fuzz/fuzz_%: $(filter-out src/main.c,$(SRCS)) tests/fuzz_%.c
 	@command -v clang >/dev/null || { \
 	    echo "error: make fuzz needs clang, on ubuntu run: sudo apt install clang libclang-rt-18-dev" >&2; \
 	    exit 1; }
 	@mkdir -p $(dir $@)
-	clang -D_GNU_SOURCE $(WARNINGS) $(FUZZ_FLAGS) -Isrc -o $@ $^ -lm
+	clang -D_GNU_SOURCE $(SODIUM_CPPFLAGS) $(WARNINGS) $(FUZZ_FLAGS) -Isrc -o $@ $^ $(LIBS)
 
 # not part of make test, it downloads about 3.5 gb the first time and
-# runs steg encode and detect about 3300 times, COVERS can point the
+# runs steg encode and detect about 6300 times, COVERS can point the
 # download somewhere with more room
 COVERS ?= build/eval/covers
 

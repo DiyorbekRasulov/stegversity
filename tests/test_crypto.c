@@ -4,6 +4,7 @@
 
 #include "bmp_helper.h"
 #include "crypto.h"
+#include "fileio.h"
 #include "format.h"
 #include "steg.h"
 #include "utils.h"
@@ -11,8 +12,10 @@
 /*
  * test_crypto.c
  *
- * encrypted encode and decode through the steg layer, plus the
- * build without libsodium refusing instead of storing plaintext
+ * the version 1 encrypted layout, plaintext header then salt, nonce,
+ * ciphertext and tag, which --encrypt wrote before keyed mode and which
+ * the decoder still has to read, plus the build without libsodium
+ * refusing instead of storing plaintext, keyed mode is in test_keyed.c
  *
  * 32 pixels wide is 96 bytes a row with no padding, so hidden bit n
  * is file byte 54 + n, and hidden byte k starts at file byte 54 + 8k
@@ -32,15 +35,15 @@ static uint8_t *make_carrier(size_t *size)
 
 #ifdef HAVE_SODIUM
 
-/* encrypts the message under a name and hands back the encoded image */
+/* encrypts the message under a name in the version 1 layout and hands back the encoded image */
 static uint8_t *seal(const char *name, size_t *out_size)
 {
     size_t size = 0;
     uint8_t *file = make_carrier(&size);
     uint8_t *encoded = NULL;
 
-    cr_assert_eq(steg_encode_encrypted(file, size, message, MESSAGE_SIZE, PAYLOAD_FILE, name,
-                                       "hunter2", &encoded, out_size), STEG_OK);
+    cr_assert_eq(steg_encode_encrypted_v1(file, size, message, MESSAGE_SIZE, PAYLOAD_FILE, name,
+                                          "hunter2", &encoded, out_size), STEG_OK);
 
     free(file);
 
@@ -108,8 +111,8 @@ Test(crypto, empty_message_round_trips)
     size_t encoded_size = 0;
     StegPayload out;
 
-    cr_assert_eq(steg_encode_encrypted(file, size, NULL, 0, PAYLOAD_TEXT, NULL, "pw",
-                                       &encoded, &encoded_size), STEG_OK);
+    cr_assert_eq(steg_encode_encrypted_v1(file, size, NULL, 0, PAYLOAD_TEXT, NULL, "pw",
+                                          &encoded, &encoded_size), STEG_OK);
     cr_assert_eq(steg_decode_encrypted(encoded, encoded_size, "pw", &out), STEG_OK);
     cr_assert_eq(out.size, 0);
     cr_assert_not_null(out.data);
@@ -285,16 +288,13 @@ Test(crypto, exactly_at_encrypted_capacity_fits_and_one_more_does_not)
 {
     size_t size = 0;
     uint8_t *file = make_carrier(&size);
-    Image *image = NULL;
 
-    cr_assert_eq(bmp_parse(file, size, &image), STEG_OK);
-
-    size_t capacity = steg_capacity(image, 0, 1);
-
-    free_image(image);
-
-    /* 32 by 32 is 3072 bytes, so 384 bytes of room before the header */
-    cr_assert_eq(capacity, 384 - 22 - 56);
+    /*
+     * 32 by 32 is 3072 bytes, so 384 bytes of room before the header,
+     * keyed mode lands on the same number by a different route, which
+     * is why steg_capacity with encrypted set fits both
+     */
+    size_t capacity = 384 - 22 - 56;
 
     uint8_t *payload = calloc(capacity + 1, 1);
     uint8_t *encoded = NULL;
@@ -302,11 +302,11 @@ Test(crypto, exactly_at_encrypted_capacity_fits_and_one_more_does_not)
     StegPayload out;
 
     cr_assert_not_null(payload);
-    cr_assert_eq(steg_encode_encrypted(file, size, payload, capacity + 1, PAYLOAD_RAW, NULL,
-                                       "pw", &encoded, &encoded_size), STEG_ERR_CAPACITY);
+    cr_assert_eq(steg_encode_encrypted_v1(file, size, payload, capacity + 1, PAYLOAD_RAW, NULL,
+                                          "pw", &encoded, &encoded_size), STEG_ERR_CAPACITY);
     cr_assert_null(encoded);
-    cr_assert_eq(steg_encode_encrypted(file, size, payload, capacity, PAYLOAD_RAW, NULL,
-                                       "pw", &encoded, &encoded_size), STEG_OK);
+    cr_assert_eq(steg_encode_encrypted_v1(file, size, payload, capacity, PAYLOAD_RAW, NULL,
+                                          "pw", &encoded, &encoded_size), STEG_OK);
     cr_assert_eq(steg_decode_encrypted(encoded, encoded_size, "pw", &out), STEG_OK);
     cr_assert_eq(out.size, capacity);
 
@@ -354,6 +354,26 @@ Test(crypto, a_plain_file_decodes_with_a_password_too)
     free(file);
 }
 
+/* written by the release before keyed mode, not by this code, see tests/fixtures/make_fixtures.py */
+Test(crypto, an_image_the_old_release_encrypted_still_decodes)
+{
+    uint8_t *data = NULL;
+    size_t size = 0;
+    StegPayload out;
+
+    cr_assert_eq(read_file("tests/fixtures/v1_encrypted.bmp", &data, &size), STEG_OK,
+                 "could not read the fixture, run make test from the top of the repo");
+    cr_assert_eq(steg_decode_encrypted(data, size, "hunter2", &out), STEG_OK);
+    cr_assert_eq(out.size, 20);
+    cr_assert_eq(memcmp(out.data, "written by version 1", 20), 0);
+    cr_assert_eq(out.payload_type, PAYLOAD_TEXT);
+    steg_free_payload(&out);
+
+    assert_refused(data, size, "hunter3");
+
+    free(data);
+}
+
 #else
 
 Test(crypto, a_build_without_libsodium_refuses_to_encrypt)
@@ -366,6 +386,9 @@ Test(crypto, a_build_without_libsodium_refuses_to_encrypt)
     cr_assert_eq(crypto_available(), 0);
     cr_assert_eq(steg_encode_encrypted(file, size, message, MESSAGE_SIZE, PAYLOAD_TEXT, NULL,
                                        "pw", &encoded, &encoded_size), STEG_ERR_CRYPTO);
+    cr_assert_null(encoded);
+    cr_assert_eq(steg_encode_encrypted_v1(file, size, message, MESSAGE_SIZE, PAYLOAD_TEXT, NULL,
+                                          "pw", &encoded, &encoded_size), STEG_ERR_CRYPTO);
     cr_assert_null(encoded);
 
     free(file);
