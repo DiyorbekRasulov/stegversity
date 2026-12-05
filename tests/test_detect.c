@@ -45,7 +45,7 @@ static Image *load_photo(void)
 {
     Image *image = NULL;
 
-    cr_assert_eq(load_bmp(PHOTO, &image), STEG_OK, "run make test from the top of the repo");
+    cr_assert_eq(load_image(PHOTO, &image), STEG_OK, "run make test from the top of the repo");
 
     return image;
 }

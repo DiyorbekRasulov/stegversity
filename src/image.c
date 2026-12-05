@@ -10,15 +10,15 @@
 /*
  * image.c
  *
- * bmp parsing lives here and nowhere else
+ * file parsing lives here and nowhere else
  *
  * every number we read out of the header came from a file we
  * did not write, so all of it gets checked before it is used
  * to size an allocation or index into a buffer
  *
  * the parser works on a buffer rather than a file so the tests and
- * the fuzzer can hand it bytes directly, load_bmp and save_bmp are
- * the only parts that know about paths
+ * the fuzzer can hand it bytes directly, load_image and save_image
+ * are the only parts that know about paths
  */
 
 // the smallest header a bmp can have, 14 file header plus 40 info header
@@ -216,6 +216,7 @@ StegStatus bmp_parse(const uint8_t *buffer, size_t size, Image **out_image)
         return STEG_ERR_MEMORY;
     }
 
+    image->format = IMAGE_BMP;
     image->width = width;
     image->height = height;
     image->channels = channels;
@@ -302,7 +303,18 @@ StegStatus bmp_serialize(const Image *image, uint8_t **out_buffer, size_t *out_s
     return STEG_OK;
 }
 
-StegStatus load_bmp(const char *filename, Image **out_image)
+StegStatus image_parse(const uint8_t *buffer, size_t size, Image **out_image)
+{
+    // bmp_parse checks the magic itself, this is where other formats will branch off
+    return bmp_parse(buffer, size, out_image);
+}
+
+StegStatus image_serialize(const Image *image, uint8_t **out_buffer, size_t *out_size)
+{
+    return bmp_serialize(image, out_buffer, out_size);
+}
+
+StegStatus load_image(const char *filename, Image **out_image)
 {
     if (filename == NULL || out_image == NULL)
     {
@@ -322,14 +334,14 @@ StegStatus load_bmp(const char *filename, Image **out_image)
         return status;
     }
 
-    status = bmp_parse(buffer, size, out_image);
+    status = image_parse(buffer, size, out_image);
 
     free(buffer);
 
     return status;
 }
 
-StegStatus save_bmp(const char *filename, const Image *image)
+StegStatus save_image(const char *filename, const Image *image)
 {
     if (filename == NULL || image == NULL)
     {
@@ -339,7 +351,7 @@ StegStatus save_bmp(const char *filename, const Image *image)
     uint8_t *buffer = NULL;
     size_t size = 0;
 
-    StegStatus status = bmp_serialize(image, &buffer, &size);
+    StegStatus status = image_serialize(image, &buffer, &size);
 
     if (status != STEG_OK)
     {

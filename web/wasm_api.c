@@ -55,7 +55,7 @@ const char *wasm_status_string(int status)
 StegStatus wasm_capacity(const uint8_t *carrier, size_t carrier_size, size_t name_length)
 {
     Image *image = NULL;
-    StegStatus status = bmp_parse(carrier, carrier_size, &image);
+    StegStatus status = image_parse(carrier, carrier_size, &image);
 
     capacity = 0;
 
@@ -142,14 +142,14 @@ StegStatus wasm_diff(const uint8_t *original,
     drop_result();
     memset(&stats, 0, sizeof(stats));
 
-    StegStatus status = bmp_parse(original, original_size, &a);
+    StegStatus status = image_parse(original, original_size, &a);
 
     if (status != STEG_OK)
     {
         goto cleanup;
     }
 
-    status = bmp_parse(encoded, encoded_size, &b);
+    status = image_parse(encoded, encoded_size, &b);
 
     if (status != STEG_OK)
     {
@@ -163,7 +163,7 @@ StegStatus wasm_diff(const uint8_t *original,
         goto cleanup;
     }
 
-    status = bmp_serialize(map, &result, &result_size);
+    status = image_serialize(map, &result, &result_size);
 
 cleanup:
     free_image(map);

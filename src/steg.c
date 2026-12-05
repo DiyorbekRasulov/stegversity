@@ -182,7 +182,7 @@ static StegStatus encode_payload(const uint8_t *carrier,
         return STEG_ERR_CRYPTO;
     }
 
-    status = bmp_parse(carrier, carrier_size, &image);
+    status = image_parse(carrier, carrier_size, &image);
 
     if (status != STEG_OK)
     {
@@ -244,7 +244,7 @@ static StegStatus encode_payload(const uint8_t *carrier,
 
         if (status == STEG_OK)
         {
-            status = bmp_serialize(image, out_image, out_image_size);
+            status = image_serialize(image, out_image, out_image_size);
         }
 
         goto cleanup;
@@ -320,7 +320,7 @@ static StegStatus encode_payload(const uint8_t *carrier,
         goto cleanup;
     }
 
-    status = bmp_serialize(image, out_image, out_image_size);
+    status = image_serialize(image, out_image, out_image_size);
 
 cleanup:
     free(stored);
@@ -511,7 +511,7 @@ static StegStatus decode_payload(const uint8_t *carrier,
     uint8_t *data = NULL;
     uint8_t *plain = NULL;
 
-    status = bmp_parse(carrier, carrier_size, &image);
+    status = image_parse(carrier, carrier_size, &image);
 
     if (status != STEG_OK)
     {

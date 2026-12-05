@@ -9,7 +9,11 @@
 /*
  * image.h
  *
- * everything to do with getting a bmp off disk and back again
+ * everything to do with getting a carrier image off disk and back
+ * again, the rest of the engine only ever sees samples, through
+ * image_usable_bytes and image_byte_at, and never the file format
+ *
+ * the only format so far is bmp
  *
  * a bmp is a header followed by rows of pixels
  * the header tells us where the pixels start, how wide the
@@ -20,8 +24,17 @@
  * a row is not just width times three
  */
 
+typedef enum
+{
+    IMAGE_BMP
+
+} ImageFormat;
+
 typedef struct
 {
+    // which file format it came from, and so goes back out as
+    ImageFormat format;
+
     // the whole header exactly as it appeared in the file
     // this is not always 54 bytes so we allocate it
     uint8_t *header;
@@ -57,6 +70,17 @@ typedef struct
 } Image;
 
 /*
+ * builds an image out of a whole file already in memory, picking the
+ * format from its first bytes, never from a file name
+ *
+ * anything that is not a format this knows is STEG_ERR_FORMAT
+ */
+StegStatus image_parse(const uint8_t *buffer, size_t size, Image **out_image);
+
+// turns an image back into a file in the format it was parsed from
+StegStatus image_serialize(const Image *image, uint8_t **out_buffer, size_t *out_size);
+
+/*
  * builds an image out of a whole bmp file that is already in memory
  *
  * the image gets its own copies of everything so the caller can
@@ -73,11 +97,11 @@ StegStatus bmp_parse(const uint8_t *buffer, size_t size, Image **out_image);
  */
 StegStatus bmp_serialize(const Image *image, uint8_t **out_buffer, size_t *out_size);
 
-// reads a bmp off disk, a thin wrapper round read_file and bmp_parse
-StegStatus load_bmp(const char *filename, Image **out_image);
+// reads an image off disk, a thin wrapper round read_file and image_parse
+StegStatus load_image(const char *filename, Image **out_image);
 
-// writes a bmp to disk, a thin wrapper round bmp_serialize and write_file
-StegStatus save_bmp(const char *filename, const Image *image);
+// writes an image to disk, a thin wrapper round image_serialize and write_file
+StegStatus save_image(const char *filename, const Image *image);
 
 // frees all allocated image memory
 void free_image(Image *image);

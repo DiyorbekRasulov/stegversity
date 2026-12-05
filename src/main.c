@@ -662,7 +662,7 @@ static int run_capacity(const Options *options)
 
     Image *image = NULL;
 
-    StegStatus status = load_bmp(options->carrier, &image);
+    StegStatus status = load_image(options->carrier, &image);
 
     if (status != STEG_OK)
     {
@@ -717,7 +717,7 @@ static int run_diff(const Options *options)
     DiffStats stats;
     int code = STEG_OK;
 
-    StegStatus status = load_bmp(options->original, &original);
+    StegStatus status = load_image(options->original, &original);
 
     if (status != STEG_OK)
     {
@@ -725,7 +725,7 @@ static int run_diff(const Options *options)
         goto cleanup;
     }
 
-    status = load_bmp(options->encoded, &encoded);
+    status = load_image(options->encoded, &encoded);
 
     if (status != STEG_OK)
     {
@@ -773,7 +773,7 @@ static int run_diff(const Options *options)
 
     if (map != NULL)
     {
-        status = save_bmp(options->map, map);
+        status = save_image(options->map, map);
 
         if (status != STEG_OK)
         {
@@ -999,7 +999,7 @@ static int run_detect(const Options *options)
     DetectReport report;
     double scan_p[DETECT_SCAN_STEPS];
 
-    StegStatus status = load_bmp(options->carrier, &image);
+    StegStatus status = load_image(options->carrier, &image);
 
     if (status != STEG_OK)
     {

@@ -383,11 +383,11 @@ Test(bmp, load_and_save_go_through_files)
     Image *image = NULL;
 
     cr_assert_eq(bmp_write_temp(file, size, path), 0);
-    cr_assert_eq(load_bmp(path, &image), STEG_OK);
+    cr_assert_eq(load_image(path, &image), STEG_OK);
 
     /* saving over the file it came from must still work */
     image->data[0] ^= 1u;
-    cr_assert_eq(save_bmp(path, image), STEG_OK);
+    cr_assert_eq(save_image(path, image), STEG_OK);
 
     uint8_t *saved = NULL;
     size_t saved_size = 0;
@@ -409,7 +409,7 @@ Test(bmp, load_reports_a_missing_file)
 {
     Image *image = NULL;
 
-    cr_assert_eq(load_bmp("/tmp/steg_test_this_file_does_not_exist.bmp", &image), STEG_ERR_IO);
+    cr_assert_eq(load_image("/tmp/steg_test_this_file_does_not_exist.bmp", &image), STEG_ERR_IO);
     cr_assert_null(image);
 }
 
